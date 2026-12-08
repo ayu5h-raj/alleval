@@ -71,9 +71,9 @@ async function exits(pid: number): Promise<boolean> {
 }
 const json = (r: { text: string }) => JSON.parse(r.text);
 
-test("lists the four tools and serves the guide", async () => {
+test("lists the five tools and serves the guide", async () => {
   const { tools } = await client.listTools();
-  expect(tools.map((t) => t.name).sort()).toEqual(["get_run", "guide", "list_experiments", "run_experiment"]);
+  expect(tools.map((t) => t.name).sort()).toEqual(["get_run", "guide", "list_experiments", "run_experiment", "set_baseline"]);
   expect((await call("guide")).text).toContain("defineExperiment");
 });
 
@@ -155,4 +155,22 @@ test("SIGTERM to the MCP server kills runs still in flight", async () => {
   process.kill((c.transport as StdioClientTransport).pid!, "SIGTERM");
   expect(await exits(pid)).toBe(true);
   await c.close();
+});
+
+test("set_baseline saves, refuses partial runs, and later runs carry baseline_diff", async () => {
+  const file = join(project, "evals/support.baseline.json");
+  try {
+    const full = json(await call("run_experiment", { experiment: "support" }));
+    expect(full.baseline_diff).toBeUndefined();
+    const partial = json(await call("run_experiment", { experiment: "support", row_ids: ["greeting"] }));
+    const refused = await call("set_baseline", { experiment: "support", run_id: partial.run_id });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("partial");
+    expect(json(await call("set_baseline", { experiment: "support", run_id: full.run_id })).run_id).toBe(full.run_id);
+    const again = json(await call("run_experiment", { experiment: "support" }));
+    expect(again.baseline_diff).toMatchObject({ baseline_run_id: full.run_id, regressed: [], fixed: [], new: [], removed: [] });
+    expect(json(await call("get_run", { run_id: partial.run_id })).baseline_diff.removed).toEqual([]);
+  } finally {
+    rmSync(file, { force: true });
+  }
 });

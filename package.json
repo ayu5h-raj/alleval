@@ -1,9 +1,20 @@
 {
   "name": "alleval",
   "version": "0.0.1",
+  "description": "Local-first evals for AI agents, driven by coding agents over MCP",
+  "keywords": ["evals", "llm", "agents", "mcp", "claude", "testing"],
+  "homepage": "https://github.com/ayu5h-raj/alleval#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ayu5h-raj/alleval.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ayu5h-raj/alleval/issues"
+  },
   "type": "module",
   "private": false,
   "license": "MIT",
+  "files": ["src", "README.md", "LICENSE"],
   "bin": {
     "alleval": "./src/cli.ts"
   },

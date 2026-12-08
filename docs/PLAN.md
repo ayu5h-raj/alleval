@@ -171,6 +171,8 @@ Complexity tags: **low** = mechanical, **medium** = some design judgment, **high
 | 2.4 | GitHub Action | `action.yml` (composite: setup-bun, `bunx alleval run`, append report to `$GITHUB_STEP_SUMMARY`), `.github/workflows/ci.yml` (lint, typecheck, tests, and the action run against fixtures with the fake Anthropic server) | A PR to this repo shows a job summary; forcing a failing row turns the check red | Push a branch that breaks the fixture agent | medium |
 | 2.5 | Publish | `package.json` (`files`, `engines`), release workflow | `bunx alleval@latest mcp` works from a clean machine | Run it in a temp dir | low |
 
+2.5 status: package fields and pack check done; release workflow and `npm publish` deliberately left to the owner (irreversible, needs their npm account).
+
 ### Phase 3 - MCP server as a target
 
 | # | Task | Files | Acceptance criteria | E2E test | Tag |

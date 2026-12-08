@@ -108,3 +108,13 @@ export interface Run {
   rows: RowResult[];
   summary?: Summary; // present once finished
 }
+
+// evals/<experiment>.baseline.json, committed to git: scores only, no inputs or outputs.
+export interface Baseline {
+  runId: string;
+  experiment: string;
+  git: Run["git"];
+  createdAt: string;
+  summary: Summary;
+  rows: Record<string, { scores: Record<string, number | null> }>;
+}

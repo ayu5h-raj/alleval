@@ -113,3 +113,11 @@ test("cli: alleval ui prints its URL and serves the API", async () => {
     await p.exited;
   }
 });
+
+test("a corrupt baseline returns its error message, not a bare 500", async () => {
+  writeFileSync(join(root, "evals/support.baseline.json"), "<<<<<<< merge conflict");
+  const res = await get("/api/baseline?experiment=support");
+  expect(res.status).toBe(500);
+  expect((await res.json()).error).toContain("not valid JSON");
+  rmSync(join(root, "evals/support.baseline.json"));
+});

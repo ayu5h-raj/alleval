@@ -3,7 +3,8 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod";
 import { discoverExperiments } from "./engine.ts";
-import { latestRun, newRunId, readRun } from "./run.ts";
+import { compare } from "./compare.ts";
+import { latestRun, newRunId, readBaseline, readRun, saveBaseline } from "./run.ts";
 import type { Run } from "./types.ts";
 
 const text = (v: unknown) => ({ content: [{ type: "text" as const, text: typeof v === "string" ? v : JSON.stringify(v, null, 2) }] });
@@ -14,7 +15,8 @@ function progress(run: Run | null) {
   return { rows_done: run?.rows.length ?? 0, rows_total: run?.rowsTotal ?? 0 };
 }
 
-function compact(run: Run) {
+function compact(run: Run, root: string) {
+  const base = run.summary && readBaseline(root, run.experiment);
   const failing = run.rows.flatMap((r) => {
     const bad = Object.entries(r.scores).filter(([, s]) => s.error || (s.score !== null && s.score < 1));
     if (!bad.length && r.error === undefined) return [];
@@ -37,6 +39,7 @@ function compact(run: Run) {
     reasons: s?.reasons,
     evaluators: s?.evaluators,
     ...progress(run),
+    baseline_diff: base ? compare(base, run) : undefined,
     failing_rows: failing.slice(0, 20),
     failing_rows_total: failing.length,
   };
@@ -111,8 +114,8 @@ export async function main(root: string): Promise<void> {
         if (!exited) return text({ run_id: id, status: "running", ...progress(run), hint: `still running; call get_run with run_id "${id}"` });
         await child.exited;
         if (!run) return err((await stderr).trim() || `alleval run exited with code ${child.exitCode}`);
-        if (run.status === "finished") return text(compact(run));
-        return text({ ...compact(run), stderr: (await stderr).trim().slice(-2000) });
+        if (run.status === "finished") return text(compact(run, root));
+        return text({ ...compact(run, root), stderr: (await stderr).trim().slice(-2000) });
       },
     );
 
@@ -126,9 +129,24 @@ export async function main(root: string): Promise<void> {
       async ({ run_id, experiment, row_id }) => {
         const run = run_id ? readRun(root, run_id) : latestRun(root, experiment);
         if (!run) return err(run_id ? `no run "${run_id}"` : `no runs found${experiment ? ` for "${experiment}"` : ""}`);
-        if (row_id === undefined) return text(compact(run));
+        if (row_id === undefined) return text(compact(run, root));
         const row = run.rows.find((r) => r.id === row_id);
         return row ? text({ run_id: run.id, row }) : err(`no row "${row_id}" in run ${run.id} (rows: ${run.rows.map((r) => r.id).join(", ")})`);
+      },
+    );
+
+    server.registerTool(
+      "set_baseline",
+      {
+        description:
+          "Save a finished full run (default: the latest) as the experiment's baseline, evals/<experiment>.baseline.json (scores only; commit it). Later runs report baseline_diff: evaluator deltas and regressed/fixed/new/removed row ids. Refuses partial, unfinished or error-verdict runs.",
+        inputSchema: z.object({ experiment: z.string(), run_id: z.string().optional() }),
+      },
+      async ({ experiment, run_id }) => {
+        const names = (await discoverExperiments(root).catch(() => [])).map((e) => e.name);
+        if (!names.includes(experiment)) return err(`unknown experiment "${experiment}". Available: ${names.join(", ") || "(none)"}`);
+        const r = saveBaseline(root, experiment, run_id);
+        return r.ok ? text({ saved: r.file, run_id: r.baseline.runId, overall: r.baseline.summary.overall, rows: Object.keys(r.baseline.rows).length }) : err(r.error);
       },
     );
     return server;

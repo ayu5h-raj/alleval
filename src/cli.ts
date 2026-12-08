@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { discoverExperiments, loadExperiment, resolveRoot } from "./engine.ts";
-import { markCrashed, newRunId, runExperiment } from "./run.ts";
+import { compare, type Diff, rowFails } from "./compare.ts";
+import { markCrashed, newRunId, readBaseline, readRun, runExperiment, saveBaseline } from "./run.ts";
 import type { RowResult, Run } from "./types.ts";
 
 const USAGE = `usage: alleval <command> [options]
@@ -14,6 +15,10 @@ commands:
       --run-id ID           explicit run id (YYYYMMDD-HHMMSS-xxxx)
       --concurrency N       rows in flight (default: experiment's, else 1)
       --judge-concurrency N judge calls in flight (default 8)
+      --fail-on-regression  exit 1 if a row that passed in the baseline fails now
+      --report PATH         write a GitHub-flavored Markdown report
+  baseline <experiment>  save a finished full run as evals/<experiment>.baseline.json
+      --run-id ID           run to save (default: latest finished full run)
   list              list experiments under the root
       --json                print {root, experiments} as JSON
   mcp               serve the MCP server over stdio
@@ -35,6 +40,8 @@ const OPTIONS = {
   "run-id": { type: "string" },
   concurrency: { type: "string" },
   "judge-concurrency": { type: "string" },
+  "fail-on-regression": { type: "boolean" },
+  report: { type: "string" },
   json: { type: "boolean" },
   port: { type: "string" },
   help: { type: "boolean", short: "h" },
@@ -56,7 +63,7 @@ if (!command) {
   console.error(USAGE);
   process.exit(2);
 }
-if (extra.length || (target && command !== "run")) fail(`unexpected argument "${extra[0] ?? target}"`);
+if (extra.length || (target && command !== "run" && command !== "baseline")) fail(`unexpected argument "${extra[0] ?? target}"`);
 const root = resolveRoot(values.root);
 
 function count(flag: string, v: string | undefined): number | undefined {
@@ -73,6 +80,44 @@ const rowStatus = (r: RowResult) => {
   return "ok";
 };
 
+const failLines = (r: RowResult) =>
+  Object.entries(r.scores).flatMap(([ev, sc]) => {
+    if (!sc.error && (sc.score === null || sc.score >= 1)) return [];
+    const reason = sc.reason ?? (sc.error ? "error" : `score ${sc.score}`);
+    return [[ev, reason.length > 300 ? `${reason.slice(0, 297)}...` : reason] as const];
+  });
+const sign = (d: number | null) => (d === null ? "-" : `${d < 0 ? "-" : "+"}${Math.abs(d).toFixed(2)}`);
+// Markdown-safe: a `|` would split a table cell and a `<` could open HTML.
+const esc = (s: string) => s.replace(/\|/g, "\\|").replace(/</g, "&lt;");
+const fmt = (n: number | null) => (n === null ? "-" : n.toFixed(2));
+
+function markdown(name: string, run: Run | null, errors: string[], diff: Diff | null): string {
+  const s = run?.summary;
+  const out = [`## alleval: ${name} - ${s?.verdict ?? "error"}`, ""];
+  if (s) {
+    out.push(`| evaluator | mean |${diff ? " vs baseline |" : ""}`, `|---|---|${diff ? "---|" : ""}`);
+    const line = (n: string, mean: number | null, d?: Diff["overall"]) => `| ${esc(n)} | ${fmt(mean)} |${d ? ` ${sign(d.delta)} |` : ""}`;
+    out.push(line("overall", s.overall, diff?.overall), ...Object.entries(s.evaluators).map(([n, e]) => line(n, e.mean, diff?.evaluators[n])), "");
+  }
+  const reasons = [...(s?.reasons ?? []), ...errors, ...(run?.error ? [run.error] : [])];
+  if (reasons.length) out.push(...reasons.map((r) => `- ${esc(r.replace(/\s+/g, " "))}`), "");
+  const ids = (title: string, list: string[]) => list.length && out.push(`**${title} (${list.length})**: ${list.slice(0, 20).map((i) => `\`${i}\``).join(", ")}${list.length > 20 ? ", ..." : ""}`, "");
+  if (diff) {
+    ids("Regressed vs baseline", diff.regressed);
+    ids("Evaluators added", diff.evaluators_added);
+    ids("Evaluators removed", diff.evaluators_removed);
+  }
+  const failing = (run?.rows ?? []).filter(rowFails).sort((a, b) => +!!diff?.regressed.includes(b.id) - +!!diff?.regressed.includes(a.id)); // regressed first: the 20-row cap must not hide them
+  if (failing.length) out.push(`**Failing rows (${failing.length}${failing.length > 20 ? ", first 20 shown" : ""})**`, "");
+  for (const row of failing.slice(0, 20)) {
+    out.push(`- \`${row.id}\``);
+    for (const [ev, reason] of failLines(row)) out.push(`  - ${esc(ev)}: ${esc(reason.replace(/\s+/g, " "))}`);
+  }
+  if (failing.length) out.push("");
+  if (run) out.push(`run \`${run.id}\`${run.git.sha ? `, git \`${run.git.sha.slice(0, 7)}\`` : ""}`);
+  return `${out.join("\n")}\n`;
+}
+
 // Left-aligns the first column, right-aligns the rest.
 function table(rows: string[][]): string[] {
   const widths = rows[0]!.map((_, i) => Math.max(...rows.map((r) => r[i]!.length)));
@@ -84,8 +129,11 @@ async function cmdRun(name: string): Promise<number> {
   if (rowIds?.includes("")) fail("--rows needs a row id");
   const runId = values["run-id"] ?? newRunId();
   // Errors that escape runExperiment (e.g. an unhandled rejection in user code) still mark the run crashed.
+  const report = (run: Run | null, errors: string[], diff: Diff | null) => values.report && writeFileSync(values.report, markdown(name, run, errors, diff));
   const crash = (e: unknown) => {
-    markCrashed(root, runId, e instanceof Error ? e.message : String(e));
+    const msg = e instanceof Error ? e.message : String(e);
+    markCrashed(root, runId, msg);
+    report(readRun(root, runId), [msg], null);
     fail(`uncaught error: ${(e instanceof Error && e.stack) || String(e)}`);
   };
   process.on("uncaughtException", crash);
@@ -101,16 +149,16 @@ async function cmdRun(name: string): Promise<number> {
       seen.add(row.id);
       console.error(`[${seen.size}/${live.rowsTotal}] ${row.id} ${rowStatus(row)}`);
     },
-  }).catch((e: unknown) => fail(e instanceof Error ? e.message : String(e)));
+  }).catch(crash);
   if (!result.ok) {
     for (const e of result.errors) console.error(`alleval: ${e}`);
+    report(null, result.errors, null);
     return 2;
   }
 
   const { run } = result;
   const s = run.summary!;
   const names = Object.keys(s.evaluators);
-  const fmt = (n: number | null) => (n === null ? "-" : n.toFixed(2));
   for (const line of table([
     ["evaluator", "mean", "n", "skipped", "errors"],
     ...names.map((n) => {
@@ -121,18 +169,43 @@ async function cmdRun(name: string): Promise<number> {
   console.log(`\noverall: ${fmt(s.overall)}  verdict: ${s.verdict}`);
   for (const r of s.reasons) console.log(`  - ${r}`);
 
-  const failing = run.rows.filter((r) => rowStatus(r) !== "ok");
+  let base: ReturnType<typeof readBaseline>;
+  try {
+    base = readBaseline(root, name);
+  } catch (e) {
+    const msg = (e as Error).message;
+    report(run, [msg], null);
+    fail(msg);
+  }
+  const diff = base ? compare(base, run) : null;
+  const skip = values["fail-on-regression"] && !base ? `no baseline for ${name}: regression gate skipped (save one with alleval baseline ${name})` : null;
+  if (diff) {
+    console.log(`\nvs baseline ${diff.baseline_run_id}:`);
+    for (const [n, e] of [["overall", diff.overall] as const, ...Object.entries(diff.evaluators)]) console.log(`  ${n}: ${fmt(e.base)} -> ${fmt(e.now)} (${sign(e.delta)})`);
+    for (const k of ["regressed", "fixed", "new", "removed", "evaluators_added", "evaluators_removed"] as const) if (diff[k].length) console.log(`  ${k}: ${diff[k].join(", ")}`);
+  }
+
+  const failing = run.rows.filter(rowFails);
   if (failing.length) console.log("\nfailing rows:");
   for (const row of failing) {
     console.log(`  ${row.id}`);
-    for (const [ev, sc] of Object.entries(row.scores)) {
-      if (!sc.error && (sc.score === null || sc.score >= 1)) continue;
-      const reason = sc.reason ?? (sc.error ? "error" : `score ${sc.score}`);
-      console.log(`    ${ev}: ${reason.length > 300 ? `${reason.slice(0, 297)}...` : reason}`);
-    }
+    for (const [ev, reason] of failLines(row)) console.log(`    ${ev}: ${reason}`);
   }
   console.log(`\nrun: ${run.id}\nfile: ${join(root, ".alleval", "runs", `${run.id}.json`)}`);
+  if (skip) console.log(`\n${skip}`);
+  report(run, skip ? [skip] : [], diff);
+  if (values["fail-on-regression"] && diff?.regressed.length && s.verdict !== "error") return 1;
   return s.verdict === "passed" ? 0 : s.verdict === "failed" ? 1 : 2;
+}
+
+async function cmdBaseline(name: string): Promise<number> {
+  const names = (await discoverExperiments(root).catch(() => [])).map((e) => e.name);
+  if (!names.includes(name)) fail(`unknown experiment "${name}". Available: ${names.join(", ") || "(none)"}`);
+  const r = saveBaseline(root, name, values["run-id"]);
+  if (!r.ok) fail(r.error);
+  const { baseline: b } = r;
+  console.log(`saved baseline ${b.runId} (overall ${fmt(b.summary.overall)}, ${Object.keys(b.rows).length} rows) to ${r.file}`);
+  return 0;
 }
 
 async function cmdList(): Promise<number> {
@@ -166,6 +239,9 @@ switch (command) {
   case "run":
     if (!target) fail("run needs an experiment name (see alleval --help)");
     process.exit(await cmdRun(target));
+  case "baseline":
+    if (!target) fail("baseline needs an experiment name (see alleval --help)");
+    process.exit(await cmdBaseline(target));
   case "list":
     process.exit(await cmdList());
   case "mcp": {

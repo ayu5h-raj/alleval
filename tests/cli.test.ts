@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const repo = resolve(import.meta.dir, "..");
@@ -91,8 +91,76 @@ test("--rows is repeatable and keeps ids with commas and a leading dash intact",
 
 test("an unhandled rejection in user code marks the run crashed with the error and exits 2", async () => {
   const runId = "20261209-000000-rjct";
-  const r = await cli(["run", "reject", "--run-id", runId], undefined, edge);
+  const report = join(edge, ".alleval/crash-report.md");
+  const r = await cli(["run", "reject", "--run-id", runId, "--report", report], undefined, edge);
   expect(r.exitCode).toBe(2);
+  expect(readFileSync(report, "utf8")).toContain("unhandled boom");
   expect(r.stderr).toContain("uncaught error: Error: unhandled boom");
   expect(JSON.parse(readFileSync(join(edge, ".alleval/runs", `${runId}.json`), "utf8"))).toMatchObject({ status: "crashed", error: "unhandled boom" });
+});
+
+test("baseline + --fail-on-regression: a broken row exits 1 with the row id in stdout and the report", async () => {
+  const file = join(project, "evals/support.baseline.json");
+  const report = join(project, ".alleval/report.md");
+  try {
+    expect((await cli(["run", "support"])).exitCode).toBe(0);
+    const saved = await cli(["baseline", "support"]);
+    expect(saved.exitCode).toBe(0);
+    expect(saved.stdout).toContain("saved baseline");
+    expect(Object.keys(JSON.parse(readFileSync(file, "utf8")).rows)).toHaveLength(6);
+
+    const r = await cli(["run", "support", "--fail-on-regression", "--report", report], { FIXTURE_BREAK: "1" });
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout).toContain("verdict: passed"); // thresholds still pass
+    expect(r.stdout).toMatch(/vs baseline \d{8}-\d{6}-\w{4}:/);
+    expect(r.stdout).toContain("regressed: order-status");
+    const md = readFileSync(report, "utf8");
+    expect(md).toContain("## alleval: support - passed");
+    expect(md).toContain("| overall | 0.82 | -0.10 |");
+    expect(md).toContain("**Regressed vs baseline (1)**: `order-status`");
+    expect(md).toContain("  - cites-order-id:");
+
+    expect((await cli(["run", "support"], { FIXTURE_BREAK: "1" })).exitCode).toBe(0); // without the flag a regression does not fail
+  } finally {
+    rmSync(file, { force: true });
+  }
+});
+
+test("baseline refuses a partial run and an unknown experiment, exit 2", async () => {
+  const run = await cli(["run", "support", "--rows", "greeting"]);
+  const id = run.stdout.match(/^run: (\S+)$/m)![1]!;
+  const r = await cli(["baseline", "support", "--run-id", id]);
+  expect(r.exitCode).toBe(2);
+  expect(r.stderr).toContain("is partial");
+  expect(existsSync(join(project, "evals/support.baseline.json"))).toBe(false);
+  expect((await cli(["baseline", "nope"])).exitCode).toBe(2);
+});
+
+test("--fail-on-regression without a baseline prints the skip line, in stdout and the report", async () => {
+  const report = join(project, ".alleval/skip.md");
+  const r = await cli(["run", "support", "--fail-on-regression", "--report", report]);
+  const line = "no baseline for support: regression gate skipped (save one with alleval baseline support)";
+  expect(r.exitCode).toBe(0);
+  expect(r.stdout).toContain(line);
+  expect(readFileSync(report, "utf8")).toContain(line);
+});
+
+test("a corrupt baseline exits 2 with a readable message", async () => {
+  const file = join(project, "evals/support.baseline.json");
+  try {
+    writeFileSync(file, "{not json");
+    const r = await cli(["run", "support"]);
+    expect(r.exitCode).toBe(2);
+    expect(r.stderr).toContain("evals/support.baseline.json is not valid JSON");
+  } finally {
+    rmSync(file, { force: true });
+  }
+});
+
+test("--report escapes | and < in table cells and reasons", async () => {
+  const report = join(edge, ".alleval/esc.md");
+  await cli(["run", "esc", "--report", report], undefined, edge);
+  const md = readFileSync(report, "utf8");
+  expect(md).toContain("| a\\|b |");
+  expect(md).toContain("a\\|b: x \\| y &lt;z>");
 });

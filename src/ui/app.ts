@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 // alleval dashboard: hash routes #/, #/e/<name>, #/r/<id>[?row=<rowid>] over the read-only JSON API.
-import type { RowResult, Run, Score, TraceEvent } from "../types.ts";
+import { compare, rowFails, toBaseline } from "../compare.ts";
+import type { Baseline, RowResult, Run, Score, TraceEvent } from "../types.ts";
 import type { ExperimentInfo, RunMeta } from "./server.ts";
 
 // Every interpolation is escaped unless it is already Html.
@@ -46,11 +47,9 @@ const STATES: Record<string, [string, string]> = {
 const badge = (state: string) => html`<span class="badge ${STATES[state]?.[0]}"><i aria-hidden="true">${STATES[state]?.[1]}</i>${state}</span>`;
 const runState = (r: { status: string; verdict?: string | null; summary?: { verdict: string } }) =>
   r.status === "finished" ? (r.verdict ?? r.summary?.verdict ?? "error") : r.status;
-// A row fails if it errored or any evaluator scored below 1.
 const rowState = (r: RowResult) => {
-  const s = Object.values(r.scores);
-  if (r.error !== undefined || s.some((x) => x.error)) return "errored";
-  return s.some((x) => x.score !== null && x.score < 1) ? "failing" : "passing";
+  if (r.error !== undefined || Object.values(r.scores).some((x) => x.error)) return "errored";
+  return rowFails(r) ? "failing" : "passing";
 };
 function chip(ev: string, s: Score | undefined) {
   if (!s) return html`<span class="chip">–</span>`;
@@ -146,6 +145,10 @@ async function runView(id: string, rowId: string | null): Promise<View> {
   const list = await get<RunMeta[]>(`/api/runs?experiment=${encodeURIComponent(run.experiment)}`);
   const prevId = list.find((r) => r.id < run.id && r.status === "finished" && !r.partial)?.id;
   const prev = prevId ? await get<Run>(`/api/runs/${prevId}`) : undefined;
+  // A saved baseline replaces the previous full run as the comparison point.
+  const saved = await get<Baseline | null>(`/api/baseline?experiment=${encodeURIComponent(run.experiment)}`);
+  const base = saved ?? (prev && toBaseline(prev, prev.startedAt));
+  const diff = base && compare(base, run);
   const s = run.summary, evs = s ? Object.keys(s.evaluators) : [...new Set(run.rows.flatMap((r) => Object.keys(r.scores)))];
   const dur = Date.parse(run.finishedAt ?? new Date().toISOString()) - Date.parse(run.startedAt);
   const crumbs = html`<a href="#/">Experiments</a><a href="#/e/${encodeURIComponent(run.experiment)}">${run.experiment}</a><span class="mono">${run.id}</span>`;
@@ -158,30 +161,28 @@ async function runView(id: string, rowId: string | null): Promise<View> {
     ${run.status === "crashed" ? html`<div class="alert"><b>Run crashed</b><pre>${run.error ?? "the run process exited before finishing"}</pre></div>` : ""}
     ${s?.reasons.length ? html`<ul class="alert ${s.verdict === "error" ? "warn" : ""}">${s.reasons.map((r) => html`<li>${r}</li>`)}</ul>` : ""}`;
 
-  const delta = prev && !run.partial; // a row subset's means are not comparable to a full run's
-  const evTable = !s ? "" : card("Evaluators", prev ? "Mean over scored rows" : "Mean over scored rows. No earlier full run to compare with.", html`<div class="scroll"><table>
-    <thead><tr><th>Evaluator</th><th>Mean</th><th class="num">Scored</th><th class="num">Skipped</th><th class="num">Errors</th>${delta ? html`<th class="num">Δ prev</th>` : ""}</tr></thead>
+  const evTable = !s ? "" : card("Evaluators", base ? "Mean over scored rows" : "Mean over scored rows. No earlier full run to compare with.", html`<div class="scroll"><table>
+    <thead><tr><th>Evaluator</th><th>Mean</th><th class="num">Scored</th><th class="num">Skipped</th><th class="num">Errors</th>${diff ? html`<th class="num">${saved ? "Δ baseline" : "Δ prev"}</th>` : ""}</tr></thead>
     <tbody>${evs.map((e) => {
-      const x = s.evaluators[e]!, p = delta ? prev?.summary?.evaluators[e]?.mean : undefined;
-      const d = x.mean !== null && p != null ? x.mean - p : null;
+      const x = s.evaluators[e]!, d = diff ? diff.evaluators[e]?.delta ?? null : null;
       const flat = d === null || Math.abs(d) < 0.005;
       return html`<tr><td class="strong">${e}</td>
         <td><span class="meter"><span class="num strong">${f2(x.mean)}</span><meter min="0" max="1" value="${x.mean ?? 0}"></meter></span></td>
         <td class="num">${x.n}</td><td class="num ${x.skipped ? "" : "muted"}">${x.skipped}</td><td class="num ${x.errors ? "warn-ink strong" : "muted"}">${x.errors}</td>
-        ${delta ? html`<td class="num ${flat ? "muted" : d > 0 ? "good-ink" : "bad-ink"}">${flat ? (d === null ? "–" : "0.00") : `${d > 0 ? "+" : "−"}${Math.abs(d).toFixed(2)}`}</td>` : ""}</tr>`;
+        ${diff ? html`<td class="num ${flat ? "muted" : d > 0 ? "good-ink" : "bad-ink"}">${flat ? (d === null ? "–" : "0.00") : `${d > 0 ? "+" : "−"}${Math.abs(d).toFixed(2)}`}</td>` : ""}</tr>`;
     })}</tbody></table></div>`);
 
   const rowHref = (r: string) => `#/r/${run.id}?row=${encodeURIComponent(r)}`;
-  let compare: Html | "" = "";
-  if (prev) {
-    const before = new Map(prev.rows.map((r) => [r.id, rowState(r) !== "passing"]));
-    const flipped = (wasFailing: boolean) => run.rows.filter((r) => before.get(r.id) === wasFailing && (rowState(r) !== "passing") !== wasFailing);
-    const col = (title: string, rows: RowResult[], cls: string) =>
-      html`<div class="delta-col"><h3><i class="ldot ${cls}"></i>${title} <span class="muted">${rows.length}</span></h3>${rows.length
-        ? html`<ul>${rows.map((r) => html`<li><a class="mono" href="${rowHref(r.id)}">${r.id}</a>${badge(rowState(r))}</li>`)}</ul>`
+  let cmp: Html | "" = "";
+  if (diff) {
+    const byId = new Map(run.rows.map((r) => [r.id, r]));
+    const col = (title: string, ids: string[], cls: string) =>
+      html`<div class="delta-col"><h3><i class="ldot ${cls}"></i>${title} <span class="muted">${ids.length}</span></h3>${ids.length
+        ? html`<ul>${ids.map((id) => html`<li><a class="mono" href="${rowHref(id)}">${id}</a>${badge(rowState(byId.get(id)!))}</li>`)}</ul>`
         : html`<p class="muted">None</p>`}</div>`;
-    compare = card("Compared with previous full run", html`<a class="mono" href="#/r/${prev.id}">${prev.id}</a> · ${time(prev.startedAt)}`,
-      html`<div class="delta">${col("Regressed", flipped(false), "bad")}${col("Fixed", flipped(true), "good")}</div>`);
+    const id = diff.baseline_run_id;
+    cmp = card(saved ? "Compared with baseline" : "Compared with previous full run", html`<a class="mono" href="#/r/${id}">${id}</a> · ${saved ? html`saved ${time(saved.createdAt)}` : time(prev!.startedAt)}`,
+      html`<div class="delta">${col("Regressed", diff.regressed, "bad")}${col("Fixed", diff.fixed, "good")}</div>`);
   }
 
   const counts = { all: run.rows.length, failing: 0, errored: 0, passing: 0 };
@@ -201,7 +202,7 @@ async function runView(id: string, rowId: string | null): Promise<View> {
   const close = html`<a class="x" href="#/r/${run.id}" aria-label="Close">×</a>`;
   const drawer = rowId === null ? "" : html`<a class="backdrop" href="#/r/${run.id}" tabindex="-1" aria-hidden="true"></a><aside class="drawer" role="dialog" aria-label="Row ${rowId}">
     ${row ? rowDetail(row, close) : html`<div class="drawer-head"><h2 class="mono">${rowId}</h2>${close}</div><p class="muted pad">This row is not in the run${run.status === "running" ? " yet" : ""}.</p>`}</aside>`;
-  return { crumbs, live: run.status === "running", body: html`${header}<div class="grid2">${evTable}${compare}</div>${rowsCard}${drawer}` };
+  return { crumbs, live: run.status === "running", body: html`${header}<div class="grid2">${evTable}${cmp}</div>${rowsCard}${drawer}` };
 }
 
 const block = (label: string, x: unknown, cls = "") => html`<section class="field"><h3>${label}</h3><pre class="${cls}">${pretty(x)}</pre></section>`;

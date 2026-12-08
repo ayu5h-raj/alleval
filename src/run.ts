@@ -1,12 +1,14 @@
 // Run orchestration: rows -> target -> checks/judges -> .alleval/runs/<id>.json, rewritten after every row.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { toBaseline } from "./compare.ts";
 import { loadExperiment, runTarget, scoreCheck, summarize } from "./engine.ts";
 import { judge, preflightJudges } from "./judge.ts";
 import {
   DEFAULT_JUDGE_MODEL,
   type CheckArgs,
   type Evaluator,
+  type Baseline,
   type Experiment,
   type JudgeEvaluator,
   type Row,
@@ -219,4 +221,33 @@ export function latestRun(root: string, experiment?: string): Run | null {
     if (run && (!experiment || run.experiment === experiment)) return run;
   }
   return null;
+}
+
+const baselinePath = (root: string, experiment: string) => join(root, "evals", `${experiment}.baseline.json`);
+
+// Callers pass an experiment name already checked against discoverExperiments; basename is a second guard against path tricks.
+export function readBaseline(root: string, experiment: string): Baseline | null {
+  if (basename(experiment) !== experiment) return null;
+  const file = baselinePath(root, experiment);
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw new Error(`evals/${experiment}.baseline.json is not valid JSON: ${(e as Error).message}`);
+  }
+}
+
+// Saves scores of a finished, full, non-error run (default: the latest such run) as the experiment's baseline.
+export function saveBaseline(root: string, experiment: string, runId?: string): { ok: true; baseline: Baseline; file: string } | { ok: false; error: string } {
+  if (basename(experiment) !== experiment) return { ok: false, error: `invalid experiment "${experiment}"` };
+  const run = runId ? readRun(root, runId) : listRunIds(root).map((id) => readRun(root, id)).find((r) => r?.experiment === experiment && r.status === "finished" && !r.partial) ?? null;
+  if (!run) return { ok: false, error: runId ? `no run "${runId}"` : `no finished full run of "${experiment}" to use as a baseline` };
+  if (run.experiment !== experiment) return { ok: false, error: `run ${run.id} belongs to "${run.experiment}", not "${experiment}"` };
+  if (run.status !== "finished") return { ok: false, error: `run ${run.id} is ${run.status}, not finished` };
+  if (run.partial) return { ok: false, error: `run ${run.id} is partial (a row subset); baseline needs a full run` };
+  if (run.summary!.verdict === "error") return { ok: false, error: `run ${run.id} has verdict "error"; fix the setup and re-run first` };
+  const baseline = toBaseline(run);
+  const file = baselinePath(root, experiment);
+  writeFileSync(file, `${JSON.stringify(baseline, null, 2)}\n`);
+  return { ok: true, baseline, file };
 }

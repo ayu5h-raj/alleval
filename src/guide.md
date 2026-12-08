@@ -32,20 +32,16 @@ defineExperiment({
 })
 // ctx = { id, metadata, signal }  (signal aborts on timeout). The target never sees expected_output.
 // TraceEvent = { type: "tool_call", name, input?, output?, error?, ms? } | { type: "message", role, text }
-
 // Evaluator: exactly one of check or judge.
 { name: string, weight?: number /* > 0, default 1 */, minimumScore?: number /* 0..1 */,
   check: (args: CheckArgs) => CheckResult | Promise<CheckResult> }
 { name: string, weight?, minimumScore?, judge: string /* rubric */, model?: string }
-
 CheckArgs = { input, output: string, expected_output?, metadata?, trace: TraceEvent[] }
 CheckResult = boolean | number | { score: number; reason?: string } | null
 ```
 
-- `true`/`false` -> 1/0. Numbers must be in [0,1]; anything else scores 0 with a reason.
-- `null` = not applicable: the row is skipped and excluded from that evaluator's mean.
-- A check that throws scores 0 (reason `check threw: ...`); it does not crash the run.
-- Judge verdicts: pass = 1, fail = 0, skip = null (same as a check's null). A refusal is a skip.
+- `true`/`false` -> 1/0. Numbers must be in [0,1]; anything else scores 0 with a reason. `null` = not applicable: the row is skipped and excluded from that evaluator's mean.
+- A check that throws scores 0 (reason `check threw: ...`); it does not crash the run. Judge verdicts: pass = 1, fail = 0, skip = null (same as a check's null). A refusal is a skip.
 - Target throws, times out, or returns a non-string `output` -> row error; every evaluator scores 0 for that row, judges are not called.
 
 Row (one JSON object per line, blank lines ignored):
@@ -146,4 +142,8 @@ The target runs the real agent once per row, every run. Before the first run, po
 - `get_run` returns per evaluator `mean`, `n` (scored), `skipped`, `errors`. A low mean points at one failure mode. `partial: true` marks a subset run; a crashed run includes `error` (and `run_experiment` adds the run's `stderr` tail).
 - Failing rows (capped at 20): each score's `reason` (judge reasoning or check reason) and the row `error` if the target failed. Open the row with `get_run({experiment, row_id})` to see full output and trace before deciding agent bug vs eval bug.
 
-CLI (same engine; use in CI): `bunx alleval run <name>`; `--rows` is repeatable (`--rows=a --rows=b`), no commas. Exit 0 = passed, 1 = failed, 2 = could not run (load/validation error, judge preflight or judge errors, verdict `error`). To browse results in a browser, tell the user they can run `bunx alleval ui`.
+## Baselines and CI
+
+- Once a full run is good, `set_baseline({experiment})` (CLI `bunx alleval baseline <name>`) saves `evals/<name>.baseline.json` (scores only; tell the user to commit it). Re-save it only when a lower score is intended.
+- Later `run_experiment` / `get_run` results include `baseline_diff`: evaluator deltas and `regressed` (passed in the baseline, failing now), `fixed`, `new`, `removed` row ids (rows are compared only on evaluators present in both; added or removed evaluators are listed, not counted as regressions; deltas are null on `partial` runs). Fix regressions first.
+- CLI (same engine; use in CI): `bunx alleval run <name> [--fail-on-regression] [--report report.md]`; `--rows` is repeatable (`--rows=a --rows=b`), no commas. Exit 0 = passed, 1 = failed (or regressed with `--fail-on-regression`), 2 = could not run. To browse results, tell the user to run `bunx alleval ui`.

@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { discoverExperiments } from "../engine.ts";
-import { listRunIds, readRun } from "../run.ts";
+import { listRunIds, readBaseline, readRun } from "../run.ts";
 import type { Run } from "../types.ts";
 import page from "./index.html";
 
@@ -63,6 +63,15 @@ export function startUi(root: string, port?: number) {
           const runs = allRuns(root).filter((r) => r.experiment === name);
           if (!runs.length && !(await evalNames(root)).includes(name!)) return fail(404, "unknown experiment");
           return json(runs);
+        }),
+        "/api/baseline": api(async (req) => {
+          const name = new URL(req.url).searchParams.get("experiment") ?? "";
+          if (!allRuns(root).some((r) => r.experiment === name) && !(await evalNames(root)).includes(name)) return fail(404, "unknown experiment");
+          try {
+            return json(readBaseline(root, name));
+          } catch (e) {
+            return fail(500, (e as Error).message); // corrupt baseline: show why instead of a bare 500
+          }
         }),
         "/api/runs/:id": api((req) => {
           const run = readRun(root, req.params.id ?? ""); // validates the id format; never a raw path
