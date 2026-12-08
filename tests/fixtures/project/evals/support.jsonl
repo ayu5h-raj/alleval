@@ -1,0 +1,6 @@
+{"id":"order-status","input":"Where is my order 1234?","expected_output":"shipped"}
+{"id":"order-status-2","input":"Where is order 4321?"}
+{"id":"refund-ok","input":"Please refund order 5678"}
+{"id":"refund-ok-2","input":"Refund order 2468, it arrived broken"}
+{"id":"refund-claimed-no-call","input":"Refund order 9999, I was double charged"}
+{"id":"greeting","input":"hello"}

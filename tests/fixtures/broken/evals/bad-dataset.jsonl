@@ -1,0 +1,5 @@
+{"id":"a","input":"hi"}
+
+{"id":"b"}
+{"id":"a","input":"dup"}
+not json
