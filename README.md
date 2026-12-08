@@ -61,7 +61,7 @@ Full schema, trace checks and worked examples: [src/guide.md](src/guide.md).
 ## Use in CI
 
 ```yaml
-- uses: actions/checkout@v4
+- uses: actions/checkout@v7
 - run: bun install --frozen-lockfile   # your project's own deps
 - uses: ayu5h-raj/alleval@main
   with:
