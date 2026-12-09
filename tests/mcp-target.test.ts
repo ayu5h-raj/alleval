@@ -158,3 +158,58 @@ test("streamable HTTP server with headers", async () => {
     await handler.close();
   }
 });
+
+test("openai model: tool calls, parallel results as role tool messages, ERROR: prefix, system prompt", async () => {
+  const before = fake.requests.length;
+  const target = mcpTarget({ server: stdio(crypto.randomUUID()), model: "openai:gpt-fake", system: "Be terse." });
+  const a1 = '{"id":"A1","status":"shipped","total":42}';
+  const r = await target('CALL get_order {"id":"A1"}\nCALL get_order {"id":"ZZ"}', ctx());
+  expect(r).toEqual({
+    output: `RESULT: ${a1} | ERROR: order ZZ not found`,
+    trace: [
+      { type: "tool_call", name: "get_order", input: { id: "A1" }, output: a1, ms: expect.any(Number) },
+      { type: "tool_call", name: "get_order", input: { id: "ZZ" }, error: "order ZZ not found", ms: expect.any(Number) },
+      { type: "message", role: "assistant", text: `RESULT: ${a1} | ERROR: order ZZ not found` },
+    ],
+  });
+  const [first, second] = fake.requests.slice(before);
+  expect(first.model).toBe("gpt-fake");
+  expect(first.messages[0]).toEqual({ role: "system", content: "Be terse." });
+  expect(first.tools.find((t: any) => t.function.name === "env_get")).toMatchObject({
+    type: "function",
+    function: { description: expect.stringContaining("environment variable"), parameters: { type: "object", required: ["name"] } },
+  });
+  const ids = second.messages.at(-3).tool_calls.map((c: any) => c.id);
+  expect(second.messages.slice(-2)).toEqual([
+    { role: "tool", tool_call_id: ids[0], content: a1 },
+    { role: "tool", tool_call_id: ids[1], content: "ERROR: order ZZ not found" },
+  ]);
+});
+
+test("openai model: maxTurns and truncation fail the row with its trace", async () => {
+  const loop = await runTarget(
+    { target: mcpTarget({ server: stdio(crypto.randomUUID()), model: "openai:gpt-fake", maxTurns: 2 }) } as Experiment,
+    { id: "loop", input: "LOOP" },
+    10_000,
+  );
+  expect(loop.error).toContain("maxTurns (2) reached");
+  expect(loop.trace).toHaveLength(2);
+  const cut = await runTarget(
+    { target: mcpTarget({ server: stdio(crypto.randomUUID()), model: "openai:gpt-fake" }) } as Experiment,
+    { id: "cut", input: 'CALL nope {}\nCALL add {"a":1,"b":2}\nTRUNCATE' },
+    10_000,
+  );
+  expect(cut.error).toBe("model stopped with finish_reason length: the answer was truncated");
+  // An unknown tool (protocol error) comes back to the model as a tool error.
+  expect(cut.trace.map((e: any) => e.error ?? e.output ?? e.text)).toEqual([expect.stringContaining("nope"), "3", expect.stringMatching(/^RESULT: ERROR: .*nope.* \| 3$/)]);
+});
+
+test("openai model: an API error after a tool call keeps the trace", async () => {
+  const r = await runTarget(
+    { target: mcpTarget({ server: stdio(crypto.randomUUID()), model: "openai:gpt-fake" }) } as Experiment,
+    { id: "err", input: 'CALL add {"a":1,"b":2}\nERR_AFTER_TOOL' },
+    10_000,
+  );
+  expect(r.error).toContain("400");
+  expect(r.trace).toEqual([{ type: "tool_call", name: "add", input: { a: 1, b: 2 }, output: "3", ms: expect.any(Number) }]);
+});

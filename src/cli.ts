@@ -5,9 +5,9 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { discoverExperiments, loadExperiment, resolveRoot } from "./engine.ts";
 import { compare, type Diff, rowFails } from "./compare.ts";
-import { judge, preflightJudges } from "./judge.ts";
+import { defaultJudgeModel, judge, preflightJudges } from "./judge.ts";
 import { limiter, markCrashed, newRunId, readBaseline, readRun, runExperiment, saveBaseline } from "./run.ts";
-import { DEFAULT_JUDGE_MODEL, type JudgeEvaluator, type Row, RowSchema, type RowResult, type Run } from "./types.ts";
+import { type JudgeEvaluator, type Row, RowSchema, type RowResult, type Run } from "./types.ts";
 
 const USAGE = `usage: alleval <command> [options]
 
@@ -224,7 +224,7 @@ async function cmdCalibrate(name: string): Promise<number> {
   if (!l.ok) fail(l.errors.join("\n"));
   const judges = l.experiment.evaluators.filter((e): e is JudgeEvaluator => "judge" in e && !!e.examples?.length);
   if (!judges.length) fail(`no judge evaluator in ${name} has examples (add examples: [{ output, expect: "pass" | "fail" }] to a judge)`);
-  const bad = await preflightJudges(judges.map((j) => j.model ?? DEFAULT_JUDGE_MODEL));
+  const bad = await preflightJudges(judges.map((j) => j.model ?? defaultJudgeModel()));
   if (bad) fail(bad);
   const slot = limiter(8);
   const report = await Promise.all(judges.map(async (ev) => {

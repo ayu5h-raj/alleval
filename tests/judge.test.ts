@@ -87,3 +87,59 @@ test("preflight: bad key mentions ANTHROPIC_API_KEY", async () => {
   expect(out).toContain("ANTHROPIC_API_KEY");
   expect(out).toContain("401");
 });
+
+// Swaps env vars for one async block (the OpenAI path reads them per call).
+async function withEnv<T>(vars: Record<string, string>, fn: () => Promise<T>): Promise<T> {
+  const old = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, vars);
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of Object.entries(old)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
+}
+
+test("openai: pass, fail, skip, refusal, length and HTTP error", async () => {
+  const m = "openai:gpt-fake";
+  expect(await judge("be nice", args("hello"), m)).toEqual({ score: 1, reason: "fake judge says pass", model: m });
+  const req = fake.requests.at(-1);
+  expect(req.model).toBe("gpt-fake");
+  expect(req.temperature).toBeUndefined();
+  expect(req.messages.map((x: any) => x.role)).toEqual(["system", "user"]);
+  expect(req.messages[1].content).toMatch(/<output_\w+>\nhello\n/);
+  expect(req.response_format).toMatchObject({ type: "json_schema", json_schema: { strict: true, schema: { additionalProperties: false, required: ["reason", "verdict"] } } });
+  expect(req.response_format.json_schema.schema).not.toHaveProperty("$schema");
+  expect((await judge("be nice", args("FAKE_FAIL"), m)).score).toBe(0);
+  expect(await judge("be nice", args("FAKE_SKIP"), m)).toEqual({ score: null, reason: "fake judge says skip", model: m });
+  expect(await judge("be nice", args("FAKE_REFUSE"), m)).toEqual({ score: null, reason: "judge refused (fake refusal)", model: m });
+  expect(await judge("be nice", args("FAKE_LENGTH"), m)).toEqual({ score: null, error: true, reason: "judge returned no verdict (finish_reason: length)", model: m });
+  const err = await judge("be nice", args("hello"), "openai:fake-error");
+  expect(err).toMatchObject({ score: null, error: true, model: "openai:fake-error" });
+  expect(err.reason).toContain("400");
+  expect(err.reason).toContain("fake-error model always fails");
+});
+
+test("ALLEVAL_JUDGE_MODEL switches the default judge model", async () => {
+  const s = await withEnv({ ALLEVAL_JUDGE_MODEL: "openai:gpt-fake" }, () => judge("be nice", args("hello")));
+  expect(s).toEqual({ score: 1, reason: "fake judge says pass", model: "openai:gpt-fake" });
+  expect(fake.requests.at(-1).response_format).toBeDefined();
+});
+
+test("openai preflight: ok, missing model, bad key, unreachable", async () => {
+  expect(await preflightJudges(["openai:gpt-fake", "openai:gpt-fake", "claude-opus-5-5"])).toBeNull();
+  expect(await preflightJudges(["openai:nope"])).toContain('judge model "openai:nope" not found');
+  const bad = await withEnv({ OPENAI_API_KEY: "bad-key" }, () => preflightJudges(["openai:gpt-fake"]));
+  expect(bad).toContain("401");
+  expect(bad).toContain("OPENAI_API_KEY");
+  const down = await withEnv({ OPENAI_BASE_URL: "http://127.0.0.1:1/v1" }, () => preflightJudges(["openai:gpt-fake"]));
+  expect(down).toContain("cannot reach OPENAI_BASE_URL http://127.0.0.1:1/v1");
+});
+
+test("openai preflight: 404 on /models skips the check", async () => {
+  fake.noModels = true;
+  try {
+    expect(await preflightJudges(["openai:anything"])).toBeNull();
+  } finally {
+    fake.noModels = false;
+  }
+});

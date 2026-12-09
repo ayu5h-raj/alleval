@@ -62,6 +62,17 @@ export default defineExperiment({
 
 Full schema, trace checks and worked examples: [src/guide.md](src/guide.md).
 
+## Models
+
+Judges default to `claude-opus-5-5` and `mcpTarget` to `claude-sonnet-5-5` (Anthropic, `ANTHROPIC_API_KEY`). Any `model` written as `openai:<model>` goes to an OpenAI-compatible Chat Completions API instead: `OPENAI_BASE_URL` (default `https://api.openai.com/v1`, one per process) and `OPENAI_API_KEY` (optional for local servers). `ALLEVAL_JUDGE_MODEL` overrides the default judge model; a judge's own `model` still wins.
+
+```sh
+ALLEVAL_JUDGE_MODEL=openai:gpt-5-mini OPENAI_API_KEY=... alleval run support                    # OpenAI
+OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai OPENAI_API_KEY=$GEMINI_API_KEY \
+  ALLEVAL_JUDGE_MODEL=openai:gemini-3.5-flash-lite alleval run support                             # Gemini
+OPENAI_BASE_URL=http://localhost:11434/v1 ALLEVAL_JUDGE_MODEL=openai:qwen3 alleval run support     # Ollama (vLLM, LM Studio, OpenRouter, Groq: their /v1 URL)
+```
+
 ## Evaluating an MCP server
 
 `mcpTarget` turns any MCP server into a target: per row it starts a fresh connection (a fresh process for stdio servers, so their state never leaks between rows; an HTTP server keeps its own state), lists the tools, lets Claude call them until it answers (all tool calls of a turn run together; tool errors reach the model as `is_error`), and returns the final text plus a trace of every tool call and assistant message. It is an ordinary function target, so checks, judges, baselines and CI work unchanged.

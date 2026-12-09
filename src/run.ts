@@ -3,9 +3,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFile
 import { basename, join } from "node:path";
 import { rowFails, toBaseline } from "./compare.ts";
 import { loadExperiment, runTarget, scoreCheck, summarize } from "./engine.ts";
-import { judge, preflightJudges } from "./judge.ts";
+import { defaultJudgeModel, judge, preflightJudges } from "./judge.ts";
 import {
-  DEFAULT_JUDGE_MODEL,
   type CheckArgs,
   type Evaluator,
   type Baseline,
@@ -138,7 +137,7 @@ export async function runExperiment(
     const want = new Set(opts.rowIds);
     rows = rows.filter((r) => want.has(r.id));
   }
-  const models = exp.evaluators.filter(isJudge).map((ev) => ev.model ?? DEFAULT_JUDGE_MODEL);
+  const models = exp.evaluators.filter(isJudge).map((ev) => ev.model ?? defaultJudgeModel());
   if (models.length) {
     const err = await preflightJudges(models);
     if (err) return { ok: false, errors: [err] };

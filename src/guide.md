@@ -124,10 +124,10 @@ target: mcpTarget({ server: { command: "bun", args: ["src/server.ts"] }, system:
 - Choosing: a check when the property is observable in the output or trace (string/regex, JSON parse, tool called with the right args, no forbidden tool, latency); a judge for fuzzy qualities (tone, correctness of free text, policy).
 - One failure mode per judge (split "accurate, polite and concise"). Rubric = narrow pass/fail rule: say exactly what fails, what passes, and when to skip (case does not apply). Name concrete evidence ("a tool call named refund in the trace"), not vibes ("good quality").
 - Judges see the rubric plus input, expected_output, metadata, trace (capped at 50k chars) and output, each in its own delimited section. Not `description`. Put per-row facts the judge needs in `expected_output` or `metadata`.
-- Use `minimumScore` for must-never-happen rules (e.g. `1` for false action claims); `weight` for relative importance. Judge model: default `claude-opus-5-5`; per-evaluator `model: "claude-sonnet-5-5"` or `"claude-haiku-5-5"` is cheaper, fine for narrow rubrics.
+- Use `minimumScore` for must-never-happen rules (e.g. `1` for false action claims); `weight` for relative importance. Judge model: default `claude-opus-5-5` (or `$ALLEVAL_JUDGE_MODEL`); per-evaluator `model: "claude-sonnet-5-5"` or `"claude-haiku-5-5"` is cheaper, fine for narrow rubrics.
 - Calibrate judges: add `examples: [{ output, input?, expected_output?, trace?, expect: "pass" | "fail" }]` to a judge, then run `calibrate({experiment})` (CLI `alleval calibrate <name>`).
 - It lists disagreeing, skipped and errored examples with judge reasons: revise the rubric until agreement is high, and add each case the judge got wrong as a new example.
-- Judges need `ANTHROPIC_API_KEY` (or an `ant auth login` profile) in the environment alleval runs in. A preflight runs before any row; a preflight error is a credentials/model-id problem: fix the environment or the `model` string, not the eval.
+- Judges need `ANTHROPIC_API_KEY` (or an `ant auth login` profile) in the environment alleval runs in; `model: "openai:<model>"` (judges and mcpTarget) uses an OpenAI-compatible API via `OPENAI_BASE_URL` / `OPENAI_API_KEY` (GPT, Gemini, Ollama, ...). A preflight runs before any row; a preflight error is a credentials/model-id problem: fix the environment or the `model` string, not the eval.
 
 ## Deriving rows
 - Sources: the agent's code paths (each tool, branch, refusal rule, error handler), existing tests and fixtures, logs and transcripts, bug reports and issues.

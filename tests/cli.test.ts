@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { fake } from "./setup.ts";
 
 const repo = resolve(import.meta.dir, "..");
 const project = join(repo, "tests/fixtures/project");
@@ -228,6 +229,19 @@ test("calibrate judged: 3/4 agreement and the disagreeing example are listed", a
   expect(r.stdout).toContain("example 2: disagrees, expected fail, got pass: fake judge says pass");
   const j = JSON.parse((await cli(["calibrate", "judged", "--json"])).stdout);
   expect(j.evaluators[0]).toMatchObject({ evaluator: "helpful", agreed: 3, total: 4, agreement: 0.75, issues: [{ index: 2, expected: "fail", got: "pass" }] });
+});
+
+test("calibrate with an OpenAI-compatible judge via ALLEVAL_JUDGE_MODEL", async () => {
+  const before = fake.requests.length;
+  const r = await cli(["calibrate", "judged"], { ALLEVAL_JUDGE_MODEL: "openai:gpt-fake" });
+  expect(r.exitCode).toBe(0);
+  expect(r.stdout).toContain("helpful: 3/4 (75%)");
+  const reqs = fake.requests.slice(before);
+  expect(reqs).toHaveLength(4);
+  expect(reqs.every((q) => q.model === "gpt-fake" && q.response_format)).toBe(true);
+  const missing = await cli(["calibrate", "judged"], { ALLEVAL_JUDGE_MODEL: "openai:nope" });
+  expect(missing.exitCode).toBe(2);
+  expect(missing.stderr).toContain('judge model "openai:nope" not found');
 });
 
 test("calibrate exits 2 when no judge has examples", async () => {

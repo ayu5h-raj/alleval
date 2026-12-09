@@ -51,7 +51,7 @@ export type CheckEvaluator = EvaluatorBase & {
 };
 export type JudgeEvaluator = EvaluatorBase & {
   judge: string; // rubric: pass/fail criteria in plain words
-  model?: string; // default DEFAULT_JUDGE_MODEL
+  model?: string; // default $ALLEVAL_JUDGE_MODEL, else DEFAULT_JUDGE_MODEL; "openai:<model>" for OpenAI-compatible APIs
   examples?: JudgeExample[]; // labeled cases for `alleval calibrate`
 };
 export type Evaluator = CheckEvaluator | JudgeEvaluator;
