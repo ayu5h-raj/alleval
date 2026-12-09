@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { toBaseline } from "../src/compare.ts";
 import type { Run, RowResult } from "../src/types.ts";
 import { startUi } from "../src/ui/server.ts";
 
@@ -57,7 +58,7 @@ test("experiments: eval files and run-only experiments, latest run, trend skips 
   expect(body.root).toBe(resolve(root));
   expect(body.experiments.map((e: { name: string }) => e.name)).toEqual(["fresh", "gone", "support"]);
   const [fresh, gone, support] = body.experiments;
-  expect(fresh).toEqual({ name: "fresh", hasEval: true, runs: 0, latest: null, trend: [] });
+  expect(fresh).toEqual({ name: "fresh", hasEval: true, runs: 0, latest: null, trend: [], regressed: null });
   expect(gone).toMatchObject({ hasEval: false, runs: 1, latest: { status: "crashed", verdict: null, overall: null } });
   expect(support).toMatchObject({ hasEval: true, runs: 3, trend: [0.5, 0.5] });
   expect(support.latest).toMatchObject({ id: "20261203-100000-cccc", verdict: "passed", overall: 1, partial: true, git: { sha: "0123456789abcdef", dirty: true } });
@@ -119,5 +120,21 @@ test("a corrupt baseline returns its error message, not a bare 500", async () =>
   const res = await get("/api/baseline?experiment=support");
   expect(res.status).toBe(500);
   expect((await res.json()).error).toContain("not valid JSON");
+  expect((await (await get("/api/experiments")).json()).experiments[2].regressed).toBeNull(); // home still loads
   rmSync(join(root, "evals/support.baseline.json"));
+});
+
+test("experiments: regressed counts rows the latest run fails that pass in the saved baseline", async () => {
+  // Baseline: a passes, b fails. Latest (partial) run has only a, scoring 0.
+  writeFileSync(join(root, "evals/support.baseline.json"), JSON.stringify(toBaseline(runs[0]!)));
+  const latest = run("20261205-100000-eeee", [row("a", 0)], { partial: true });
+  writeFileSync(join(root, ".alleval/runs", `${latest.id}.json`), JSON.stringify(latest));
+  try {
+    const [, gone, support] = (await (await get("/api/experiments")).json()).experiments;
+    expect(support.regressed).toBe(1);
+    expect(gone.regressed).toBeNull(); // no baseline
+  } finally {
+    rmSync(join(root, "evals/support.baseline.json"));
+    rmSync(join(root, ".alleval/runs", `${latest.id}.json`));
+  }
 });

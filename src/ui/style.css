@@ -19,7 +19,7 @@
   --good-wash: rgba(10, 172, 35, 0.1);
   --bad-wash: rgba(220, 60, 61, 0.09);
   --warn-wash: rgba(251, 179, 21, 0.16);
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --mono: Monaco, Consolas, "Liberation Mono", Menlo, monospace; /* SF Mono and Menlo draw "-" nearly cell-wide, so run ids read as dashes */
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -150,6 +150,7 @@ progress, meter { appearance: none; display: block; width: 100%; height: 6px; bo
 .chart { position: relative; padding: 8px 20px 4px 56px; }
 .yaxis span { position: absolute; left: 16px; width: 30px; margin-top: 8px; transform: translateY(-50%); text-align: right; font-size: 11px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .chart svg { display: block; overflow: visible; }
+.xcap { margin: 4px 0 8px; font-size: 11px; color: var(--ink-2); text-align: center; }
 .grid { stroke: var(--line); }
 .axis { stroke: var(--line-2); }
 .tick { fill: var(--ink-2); font-size: 11px; }

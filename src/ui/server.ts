@@ -1,6 +1,7 @@
 // `alleval ui`: a read-only dashboard over .alleval/runs/*.json. Never imports user eval code.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { compare } from "../compare.ts";
 import { discoverExperiments } from "../engine.ts";
 import { listRunIds, readBaseline, readRun } from "../run.ts";
 import type { Run } from "../types.ts";
@@ -23,7 +24,18 @@ const meta = (r: Run) => ({
   rowsDone: r.rows.length,
 });
 export type RunMeta = ReturnType<typeof meta>;
-export type ExperimentInfo = { name: string; hasEval: boolean; runs: number; latest: RunMeta | null; trend: number[] };
+export type ExperimentInfo = { name: string; hasEval: boolean; runs: number; latest: RunMeta | null; trend: number[]; regressed: number | null };
+
+// Rows the latest finished run regressed vs the saved baseline; null without one (or with a corrupt one).
+function regressed(root: string, name: string, latest: RunMeta | undefined) {
+  if (latest?.status !== "finished") return null;
+  try {
+    const base = readBaseline(root, name), run = readRun(root, latest.id);
+    return base && run ? compare(base, run).regressed.length : null;
+  } catch {
+    return null; // the baseline endpoint reports why
+  }
+}
 
 // ponytail: re-reads every run file per request; add an mtime cache if run dirs grow to thousands.
 const allRuns = (root: string) => listRunIds(root).flatMap((id) => readRun(root, id) ?? []).map(meta);
@@ -36,7 +48,7 @@ async function experiments(root: string) {
   const list: ExperimentInfo[] = names.map((name) => {
     const rs = runs.filter((r) => r.experiment === name);
     const trend = rs.filter((r) => !r.partial && r.overall !== null).slice(0, 20).map((r) => r.overall!).reverse();
-    return { name, hasEval: evals.includes(name), runs: rs.length, latest: rs[0] ?? null, trend };
+    return { name, hasEval: evals.includes(name), runs: rs.length, latest: rs[0] ?? null, trend, regressed: regressed(root, name, rs[0]) };
   });
   return { root, hasEvals: evals.length > 0, experiments: list };
 }

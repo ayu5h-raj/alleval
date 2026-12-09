@@ -1,0 +1,35 @@
+- generic [active] [ref=e1]:
+  - banner [ref=e2]:
+    - link "alleval" [ref=e3] [cursor=pointer]:
+      - /url: "#/"
+    - navigation "Breadcrumb" [ref=e4]:
+      - generic [ref=e5]: Experiments
+  - main [ref=e6]:
+    - generic [ref=e7]:
+      - generic [ref=e8]:
+        - heading "Experiments" [level=2] [ref=e9]
+        - generic [ref=e10]: /private/tmp/claude-501/s/250557319481/scratchpad/e2e2
+      - table [ref=e12]:
+        - rowgroup [ref=e13]:
+          - row "Experiment Latest Overall Trend Runs Last run" [ref=e14]:
+            - columnheader "Experiment" [ref=e15]
+            - columnheader "Latest" [ref=e16]
+            - columnheader "Overall" [ref=e17]
+            - columnheader "Trend" [ref=e18]
+            - columnheader "Runs" [ref=e19]
+            - columnheader "Last run" [ref=e20]
+        - rowgroup [ref=e21]:
+          - 'row "support passed 1.00 overall of last 5 full runs: 0.69, 0.69, 0.71, 1.00, 1.00 6 1h ago" [ref=e22] [cursor=pointer]':
+            - cell "support" [ref=e23]:
+              - link "support" [ref=e24]:
+                - /url: "#/e/support"
+            - cell "passed" [ref=e25]:
+              - generic [ref=e26]:
+                - generic [ref=e27]: ✓
+                - text: passed
+            - cell "1.00" [ref=e28]
+            - 'cell "overall of last 5 full runs: 0.69, 0.69, 0.71, 1.00, 1.00" [ref=e29]':
+              - 'img "overall of last 5 full runs: 0.69, 0.69, 0.71, 1.00, 1.00" [ref=e30]'
+            - cell "6" [ref=e33]
+            - cell "1h ago" [ref=e34]:
+              - time [ref=e35]: 1h ago

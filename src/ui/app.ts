@@ -73,24 +73,26 @@ function trendChart(pts: RunMeta[]) {
   const n = pts.length, top = 12, bot = 172;
   const x = (i: number) => (n === 1 ? 50 : 2 + (i * 96) / (n - 1));
   const y = (v: number) => bot - v * (bot - top);
-  const sameDay = new Set(pts.map((p) => new Date(p.startedAt).toDateString())).size === 1;
-  const label = (iso: string) => new Date(iso).toLocaleString(undefined, sameDay ? { hour: "2-digit", minute: "2-digit" } : { month: "short", day: "numeric" });
-  const every = Math.ceil(n / 6); // ponytail: at most ~6 x labels by count, not measured; fine down to ~600px wide
-  const ticks = pts.map((_, i) => i).filter((i) => (n - 1 - i) % every === 0)
-    .filter((i, k, a) => k === a.length - 1 || label(pts[i]!.startedAt) !== label(pts[a[k + 1]!]!.startedAt)); // no repeated labels
+  // Ordinal axis: runs are evenly spaced, so label run order, not clock time (gaps between runs vary wildly).
+  const every = Math.ceil(n / 8); // ponytail: at most ~8 "#N" labels by count, not measured; fine down to ~400px wide
+  const ticks = pts.map((_, i) => i).filter((i) => (n - 1 - i) % every === 0);
   return html`<div class="chart"><div class="yaxis">${[1, 0.75, 0.5, 0.25, 0].map((v) => html`<span style="top:${y(v)}px">${v.toFixed(2)}</span>`)}</div>
-    <svg width="100%" height="196" role="img" aria-label="overall score of ${plural(n, "full run")}, oldest to newest; values are in the runs table">
+    <svg width="100%" height="196" role="img" aria-label="overall score of ${plural(n, "full run")} by run order, oldest to newest; values are in the runs table">
     ${[0, 0.25, 0.5, 0.75, 1].map((v) => html`<line class="${v ? "grid" : "axis"}" x1="0" x2="100%" y1="${y(v)}" y2="${y(v)}"/>`)}
-    ${ticks.map((i) => html`<text class="tick" x="${x(i)}%" y="192" text-anchor="${n > 1 && i === 0 ? "start" : n > 1 && i === n - 1 ? "end" : "middle"}">${label(pts[i]!.startedAt)}</text>`)}
+    ${ticks.map((i) => html`<text class="tick" x="${x(i)}%" y="192" text-anchor="middle">#${i + 1}</text>`)}
     ${pts.slice(1).map((p, i) => html`<line class="line" x1="${x(i)}%" y1="${y(pts[i]!.overall!)}" x2="${x(i + 1)}%" y2="${y(p.overall!)}"/>`)}
-    ${pts.map((p, i) => html`<a href="#/r/${p.id}"><title>${f2(p.overall)} ${runState(p)}, ${stamp(p.startedAt)}, ${p.id}</title>
+    ${pts.map((p, i) => html`<a href="#/r/${p.id}"><title>#${i + 1} ${p.id}
+${stamp(p.startedAt)}
+overall ${f2(p.overall)}, ${runState(p)}</title>
       <rect class="hit" x="${x(i) - 48 / n}%" width="${96 / n}%" y="0" height="${bot}"/><line class="cross" x1="${x(i)}%" x2="${x(i)}%" y1="${top}" y2="${bot}"/>
-      <circle class="dot" cx="${x(i)}%" cy="${y(p.overall!)}" r="4"/></a>`)}</svg></div>`;
+      <circle class="dot" cx="${x(i)}%" cy="${y(p.overall!)}" r="4"/></a>`)}</svg>
+    <p class="xcap">Run number, #1 = oldest. Evenly spaced regardless of time between runs; hover a point for its run and time, click to open it.</p></div>`;
 }
 
 type View = { crumbs: Html; body: Html; live: boolean };
 const card = (title: string, sub: Html | string, body: Html) =>
   html`<section class="card"><header><h2>${title}</h2><span class="muted">${sub}</span></header>${body}</section>`;
+const stat = (label: string, v: unknown, cls = "", tip = "") => html`<div class="stat" title="${tip}"><span>${label}</span><b class="${cls}">${v}</b></div>`;
 const empty = (title: string, body: Html) => html`<div class="empty"><h2>${title}</h2><p>${body}</p></div>`;
 
 async function home(): Promise<View> {
@@ -107,12 +109,22 @@ async function home(): Promise<View> {
       <td class="num strong">${f2(l?.overall)}</td><td>${sparkline(e.trend)}</td>
       <td class="num">${e.runs}</td><td class="num muted">${l ? time(l.startedAt) : "–"}</td></tr>`;
   });
+  const latest = data.experiments.flatMap((e) => (e.latest && e.latest.status !== "running" ? [runState(e.latest)] : []));
+  const n = (...v: string[]) => latest.filter((x) => v.includes(x)).length;
+  const reg = data.experiments.filter((e) => e.regressed !== null), regN = reg.reduce((a, e) => a + e.regressed!, 0);
+  const last = data.experiments.map((e) => e.latest?.startedAt ?? "").sort().at(-1);
+  const stats = html`<div class="stats">${stat("Experiments", data.experiments.length)}
+    ${stat("Passing", n("passed"), "", "experiments whose latest run passed")}
+    ${stat("Failing", n("failed"), n("failed") ? "bad-ink" : "", "experiments whose latest run failed")}
+    ${stat("Errored", n("error", "crashed"), n("error", "crashed") ? "warn-ink" : "", "experiments whose latest run errored or crashed")}
+    ${reg.length ? stat("Regressed rows", regN, regN ? "bad-ink" : "", "rows that pass in the saved baseline but fail in the latest run, summed over experiments with a baseline") : ""}
+    ${stat("Last run", last ? time(last) : "–")}</div>`;
   return {
     crumbs,
     live: data.experiments.some((e) => e.latest?.status === "running"),
-    body: card("Experiments", html`<span class="mono">${data.root}</span>`, html`<div class="scroll"><table class="click">
+    body: html`${stats}${card("Experiments", html`<span class="mono">${data.root}</span>`, html`<div class="scroll"><table class="click">
       <thead><tr><th>Experiment</th><th>Latest</th><th class="num">Overall</th><th>Trend</th><th class="num">Runs</th><th class="num">Last run</th></tr></thead>
-      <tbody>${rows}</tbody></table></div>`),
+      <tbody>${rows}</tbody></table></div>`)}`,
   };
 }
 
@@ -125,7 +137,7 @@ async function experiment(name: string): Promise<View> {
   const pts = runs.filter((r) => r.status === "finished" && !r.partial && r.overall !== null).reverse();
   const rows = runs.map((r) => html`<tr data-href="#/r/${r.id}">
     <td class="muted nowrap">${time(r.startedAt)}</td>
-    <td><a class="mono nowrap" href="#/r/${r.id}">${r.id}</a>${r.partial ? partialTag : ""}</td>
+    <td class="nowrap"><a class="mono" href="#/r/${r.id}">${r.id}</a>${r.partial ? partialTag : ""}</td>
     <td class="nowrap">${git(r.git)}</td><td>${badge(runState(r))}</td>
     <td class="num strong">${f2(r.overall)}</td>${evs.map((e) => html`<td class="num">${f2(r.evaluators[e])}</td>`)}
     <td class="num">${r.rowsDone === r.rowsTotal ? r.rowsTotal : `${r.rowsDone}/${r.rowsTotal}`}</td></tr>`);
@@ -153,7 +165,6 @@ async function runView(id: string, rowId: string | null): Promise<View> {
   const s = run.summary, evs = s ? Object.keys(s.evaluators) : [...new Set(run.rows.flatMap((r) => Object.keys(r.scores)))];
   const dur = Date.parse(run.finishedAt ?? new Date().toISOString()) - Date.parse(run.startedAt);
   const crumbs = html`<a href="#/">Experiments</a><a href="#/e/${encodeURIComponent(run.experiment)}">${run.experiment}</a><span class="mono">${run.id}</span>`;
-  const stat = (label: string, v: unknown, cls = "") => html`<div class="stat"><span>${label}</span><b class="${cls}">${v}</b></div>`;
 
   const header = html`<div class="title"><h1 class="mono">${run.id}</h1>${badge(runState(run))}${run.partial ? partialTag : ""}</div>
     <div class="stats">${stat("Overall", f2(s?.overall), "big")}${stat("Rows", run.rows.length === run.rowsTotal ? run.rowsTotal : `${run.rows.length} / ${run.rowsTotal}`)}
