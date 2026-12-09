@@ -38,6 +38,7 @@ const git = (g: Run["git"]) =>
     ? html`<span class="mono" title="${g.sha}">${g.sha.slice(0, 7)}</span>${g.dirty ? html` <span class="tag" title="uncommitted changes when the run started">dirty</span>` : ""}`
     : html`<span class="muted">no git</span>`;
 const partialTag = html` <span class="tag" title="filtered to a subset of rows">partial</span>`;
+const flakyTag = (r: RowResult) => (r.flaky ? html` <span class="tag" title="trials disagree on pass/fail">flaky</span>` : "");
 
 // Status always shows icon + label, never color alone.
 const STATES: Record<string, [string, string]> = {
@@ -159,7 +160,7 @@ async function runView(id: string, rowId: string | null): Promise<View> {
     ${stat("Duration", ms(dur))}${stat("Started", time(run.startedAt))}${stat("Git", git(run.git))}</div>
     ${run.status === "running" ? html`<progress value="${run.rows.length}" max="${run.rowsTotal}" aria-label="rows done"></progress>` : ""}
     ${run.status === "crashed" ? html`<div class="alert"><b>Run crashed</b><pre>${run.error ?? "the run process exited before finishing"}</pre></div>` : ""}
-    ${s?.reasons.length ? html`<ul class="alert ${s.verdict === "error" ? "warn" : ""}">${s.reasons.map((r) => html`<li>${r}</li>`)}</ul>` : ""}`;
+    ${s?.reasons.length ? html`<ul class="alert ${s.verdict === "failed" ? "" : "warn"}">${s.reasons.map((r) => html`<li>${r}</li>`)}</ul>` : ""}`;
 
   const evTable = !s ? "" : card("Evaluators", base ? "Mean over scored rows" : "Mean over scored rows. No earlier full run to compare with.", html`<div class="scroll"><table>
     <thead><tr><th>Evaluator</th><th>Mean</th><th class="num">Scored</th><th class="num">Skipped</th><th class="num">Errors</th>${diff ? html`<th class="num">${saved ? "Δ baseline" : "Δ prev"}</th>` : ""}</tr></thead>
@@ -193,7 +194,7 @@ async function runView(id: string, rowId: string | null): Promise<View> {
       html`<button data-filter="${f}" aria-pressed="${rowFilter === f}">${f[0]!.toUpperCase() + f.slice(1)} <span>${counts[f]}</span></button>`)}</div></div>
     <div class="scroll">${shown.length ? html`<table class="click"><thead><tr><th>Row</th><th>Status</th><th>Output</th>${evs.map((e) => html`<th class="ev">${wbr(e)}</th>`)}<th class="num">Time</th></tr></thead>
     <tbody>${shown.map((r) => html`<tr data-href="${rowHref(r.id)}">
-      <td class="nowrap"><a class="mono" href="${rowHref(r.id)}">${r.id}</a></td><td>${badge(rowState(r))}</td>
+      <td class="nowrap"><a class="mono" href="${rowHref(r.id)}">${r.id}</a></td><td class="nowrap">${badge(rowState(r))}${flakyTag(r)}</td>
       <td class="out" title="${r.output ?? r.error}">${r.output ?? html`<span class="warn-ink">${r.error}</span>`}</td>
       ${evs.map((e) => html`<td>${chip(e, r.scores[e])}</td>`)}<td class="num muted">${ms(r.ms)}</td></tr>`)}</tbody></table>`
     : html`<p class="muted pad">${run.rows.length ? "No rows match this filter." : "Waiting for the first row."}</p>`}</div>`);
@@ -213,11 +214,17 @@ function rowDetail(r: RowResult, close: Html): Html {
           ${e.input !== undefined ? block("input", e.input) : ""}${e.error !== undefined ? block("error", e.error, "bad-ink") : e.output !== undefined ? block("output", e.output) : ""}</li>`
       : html`<li><div class="ev-head"><span class="tag">${e.role}</span></div><pre>${e.text}</pre></li>`;
   // ponytail: run files hold no row input/expected_output; show them once types.ts stores them per row.
-  return html`<div class="drawer-head"><h2 class="mono">${r.id}</h2>${badge(rowState(r))}<span class="muted num">${ms(r.ms)}</span>${close}</div>
-    <div class="pad">${r.input !== undefined ? block("Input", r.input) : ""}${r.expected_output !== undefined ? block("Expected output", r.expected_output) : ""}${r.output !== null ? block("Output", r.output) : ""}${r.error !== undefined ? block("Error", r.error, "warn-ink") : ""}
-    <section class="field"><h3>Scores</h3><ul class="scores">${Object.entries(r.scores).map(([name, s]) =>
+  const trace = (t: TraceEvent[]) => (t.length ? html`<ol class="trace">${t.map(ev)}</ol>` : html`<p class="muted">No trace events.</p>`);
+  // With trials, output and trace live per trial; top-level scores are the means.
+  const trials = r.trials && html`<section class="field"><h3>Trials <span class="muted">${r.trials.length}</span></h3><ol class="scores">${r.trials.map((t, i) =>
+    html`<li><div class="ev-head trial-head"><b>Trial ${i + 1}</b>${Object.entries(t.scores).map(([name, s]) => html`<span>${chip(name, s)} <span class="muted">${name}</span></span>`)}<span class="muted num">${ms(t.ms)}</span></div>
+      ${t.output !== null ? html`<pre>${t.output}</pre>` : html`<pre class="warn-ink">${t.error}</pre>`}
+      <details><summary>Trace <span class="muted">${plural(t.trace.length, "event")}</span></summary>${trace(t.trace)}</details></li>`)}</ol></section>`;
+  return html`<div class="drawer-head"><h2 class="mono">${r.id}</h2>${badge(rowState(r))}${flakyTag(r)}<span class="muted num">${ms(r.ms)}</span>${close}</div>
+    <div class="pad">${r.input !== undefined ? block("Input", r.input) : ""}${r.expected_output !== undefined ? block("Expected output", r.expected_output) : ""}${trials ? "" : html`${r.output !== null ? block("Output", r.output) : ""}${r.error !== undefined ? block("Error", r.error, "warn-ink") : ""}`}
+    <section class="field"><h3>Scores${trials ? html` <span class="muted">mean of ${r.trials!.length} trials</span>` : ""}</h3><ul class="scores">${Object.entries(r.scores).map(([name, s]) =>
       html`<li><div class="ev-head">${chip(name, s)}<b>${name}</b>${s.model ? html`<span class="muted mono">${s.model}</span>` : ""}</div>${s.reason ? html`<p>${s.reason}</p>` : ""}</li>`)}</ul></section>
-    <section class="field"><h3>Trace <span class="muted">${plural(r.trace.length, "event")}</span></h3>${r.trace.length ? html`<ol class="trace">${r.trace.map(ev)}</ol>` : html`<p class="muted">No trace events.</p>`}</section></div>`;
+    ${trials || html`<section class="field"><h3>Trace <span class="muted">${plural(r.trace.length, "event")}</span></h3>${trace(r.trace)}</section>`}</div>`;
 }
 
 const main = document.getElementById("main")!, crumbsEl = document.getElementById("crumbs")!;

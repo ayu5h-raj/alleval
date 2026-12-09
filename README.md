@@ -16,8 +16,10 @@ The MCP server hands the agent its authoring guide ([src/guide.md](src/guide.md)
 ## CLI
 
 ```
-alleval run <experiment> [--rows a,b] [--run-id ID] [--concurrency N] [--judge-concurrency N] [--fail-on-regression] [--report report.md]
+alleval run <experiment> [--rows a,b] [--run-id ID] [--concurrency N] [--judge-concurrency N] [--trials N] [--fail-on-regression] [--report report.md]
 alleval baseline <experiment> [--run-id ID]
+alleval calibrate <experiment> [--json]   # judge agreement vs the judge's labeled `examples`
+alleval import <experiment> <file.jsonl>   # append rows (input required; a run-file row's output is kept as metadata.source_output)
 alleval list
 alleval mcp
 alleval ui [--port N]
@@ -28,6 +30,8 @@ alleval ui [--port N]
 ![alleval dashboard: a failed run with evaluator means, regressions vs the previous run, and per-row scores](docs/dashboard.png)
 
 `alleval baseline <experiment>` saves the latest finished full run's scores as `evals/<experiment>.baseline.json` (commit it; the MCP tool is `set_baseline`). While a baseline exists, `run` prints a "vs baseline" section (evaluator deltas, regressed / fixed / new / removed rows), `--fail-on-regression` exits 1 when a row that passed in the baseline now fails, `--report` writes a GitHub-flavored Markdown summary, and the UI compares against the baseline instead of the previous run.
+
+`--trials N` (or `trials: N` in the experiment; MCP `run_experiment` takes `trials`) runs each row N times to catch noisy judges and nondeterministic agents: row scores are means over the trials, and rows whose trials disagree on pass/fail are reported as flaky (run output, `--report`, MCP results and the UI). Cost multiplies by N.
 
 Common option: `--root DIR` (default `$ALLEVAL_ROOT` or cwd).
 

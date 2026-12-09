@@ -39,12 +39,20 @@ interface EvaluatorBase {
   weight?: number; // default 1
   minimumScore?: number; // evaluator mean below this fails the run
 }
+export interface JudgeExample {
+  output: string;
+  input?: unknown;
+  expected_output?: unknown;
+  trace?: TraceEvent[];
+  expect: "pass" | "fail";
+}
 export type CheckEvaluator = EvaluatorBase & {
   check: (args: CheckArgs) => CheckResult | Promise<CheckResult>;
 };
 export type JudgeEvaluator = EvaluatorBase & {
   judge: string; // rubric: pass/fail criteria in plain words
   model?: string; // default DEFAULT_JUDGE_MODEL
+  examples?: JudgeExample[]; // labeled cases for `alleval calibrate`
 };
 export type Evaluator = CheckEvaluator | JudgeEvaluator;
 
@@ -55,6 +63,7 @@ export interface Experiment {
   passThreshold: number; // weighted overall below this fails the run
   concurrency?: number; // rows in flight, default 1
   timeoutMs?: number; // per row, default 120_000
+  trials?: number; // runs per row, default 1; row scores are the mean over trials
 }
 
 export const DEFAULT_JUDGE_MODEL = "claude-opus-5-5";
@@ -76,7 +85,9 @@ export interface RowResult {
   error?: string; // target threw / timed out; every evaluator then scores 0 without being called
   trace: TraceEvent[];
   ms: number;
-  scores: Record<string, Score>;
+  scores: Record<string, Score>; // with trials > 1: per-evaluator mean over trials; output/error/trace/ms are trial 1's
+  trials?: Pick<RowResult, "output" | "error" | "trace" | "ms" | "scores">[]; // only when trials > 1
+  flaky?: true; // trials disagree on pass/fail
 }
 
 export interface EvaluatorSummary {
@@ -92,6 +103,7 @@ export interface Summary {
   overall: number | null;
   verdict: "passed" | "failed" | "error";
   reasons: string[];
+  flaky?: string[]; // row ids whose trials disagree; present only when trials > 1
 }
 
 export interface Run {

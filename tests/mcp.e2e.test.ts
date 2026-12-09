@@ -71,9 +71,9 @@ async function exits(pid: number): Promise<boolean> {
 }
 const json = (r: { text: string }) => JSON.parse(r.text);
 
-test("lists the five tools and serves the guide", async () => {
+test("lists the six tools and serves the guide", async () => {
   const { tools } = await client.listTools();
-  expect(tools.map((t) => t.name).sort()).toEqual(["get_run", "guide", "list_experiments", "run_experiment", "set_baseline"]);
+  expect(tools.map((t) => t.name).sort()).toEqual(["calibrate", "get_run", "guide", "list_experiments", "run_experiment", "set_baseline"]);
   expect((await call("guide")).text).toContain("defineExperiment");
 });
 
@@ -81,6 +81,12 @@ test("list_experiments shows the root and experiments", async () => {
   const r = json(await call("list_experiments"));
   expect(r.root).toBe(project);
   expect(r.experiments.map((e: { name: string }) => e.name)).toEqual(expect.arrayContaining(["support", "judged"]));
+});
+
+test("calibrate returns agreement JSON and rejects unknown experiments", async () => {
+  const r = json(await call("calibrate", { experiment: "judged" }));
+  expect(r.evaluators[0]).toMatchObject({ evaluator: "helpful", agreed: 3, total: 4, issues: [{ index: 2 }] });
+  expect((await client.callTool({ name: "calibrate", arguments: { experiment: "nope" } })).isError).toBe(true);
 });
 
 test("run_experiment finishes, reports progress, and get_run returns a row trace", async () => {
@@ -129,6 +135,11 @@ test("list_experiments reflects an eval file edited after the first call", async
 test("row_ids with a comma and a leading dash rerun exactly those rows, marked partial", async () => {
   const run = json(await callOn(edgeClient, "run_experiment", { experiment: "ids", row_ids: ["a,b", "-dash"] }));
   expect(run).toMatchObject({ status: "finished", verdict: "passed", partial: true, rows_total: 2 });
+});
+
+test("trials: compact results list flaky rows", async () => {
+  const run = json(await callOn(edgeClient, "run_experiment", { experiment: "flaky", trials: 2 }));
+  expect(run).toMatchObject({ status: "finished", verdict: "passed", flaky: ["a,b"], failing_rows: [{ id: "a,b", flaky: true }] });
 });
 
 test("a crashed run reports its error and the stderr tail", async () => {

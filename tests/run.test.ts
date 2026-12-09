@@ -7,10 +7,12 @@ import { DEFAULT_JUDGE_MODEL, type Run } from "../src/types.ts";
 import { fake } from "./setup.ts";
 
 const project = resolve(import.meta.dir, "fixtures/project");
+const edge = resolve(import.meta.dir, "fixtures/edge");
 const runs = join(project, ".alleval/runs");
 const tmp = mkdtempSync(join(tmpdir(), "alleval-run-"));
 afterAll(() => {
   rmSync(join(project, ".alleval"), { recursive: true, force: true });
+  rmSync(join(edge, ".alleval"), { recursive: true, force: true });
   rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -160,4 +162,21 @@ test("readRun / latestRun", async () => {
   // a corrupt file reads as missing instead of throwing
   writeFileSync(join(runs, `${id}.json`), "{not json");
   expect(readRun(project, id)).toBeNull();
+});
+
+test("trials: an alternating row is flaky with mean scores; trials = 1 adds no fields", async () => {
+  const r = await run(edge, "flaky", { trials: 2 });
+  const ab = r.rows.find((x) => x.id === "a,b")!;
+  expect(ab.flaky).toBe(true);
+  expect(ab.scores.good!.score).toBe(0.5);
+  expect(ab.trials!.map((t) => t.output).sort()).toEqual(["bad", "good"]);
+  expect(r.rows.find((x) => x.id === "c")).toMatchObject({ scores: { good: { score: 1 } }, trials: [{ output: "good" }, { output: "good" }] });
+  expect(r.rows.find((x) => x.id === "c")!.flaky).toBeUndefined();
+  expect(r.summary).toMatchObject({ flaky: ["a,b"], verdict: "passed" });
+  expect(r.summary!.reasons).toContain("1 flaky row: a,b");
+
+  const one = onDisk(edge, (await run(edge, "flaky")).id);
+  expect(one.rows.some((x) => "trials" in x || "flaky" in x)).toBe(false);
+  expect("flaky" in one.summary!).toBe(false);
+  expect(await runExperiment(edge, "flaky", { trials: 0 })).toMatchObject({ ok: false, errors: ["trials must be a positive integer"] });
 });

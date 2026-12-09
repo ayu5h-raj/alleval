@@ -67,6 +67,7 @@ export async function loadExperiment(root: string, name: string): Promise<LoadRe
   if (!inUnit(exp.passThreshold)) err("passThreshold must be a number in [0,1]");
   if (exp.concurrency !== undefined && !posInt(exp.concurrency)) err("concurrency must be a positive integer");
   if (exp.timeoutMs !== undefined && !posInt(exp.timeoutMs)) err("timeoutMs must be a positive integer");
+  if (exp.trials !== undefined && !posInt(exp.trials)) err("trials must be a positive integer");
   if (!Array.isArray(exp.evaluators) || exp.evaluators.length === 0) {
     err("evaluators must be a non-empty array");
   } else {
@@ -81,6 +82,15 @@ export async function loadExperiment(root: string, name: string): Promise<LoadRe
       if (hasCheck === hasJudge) err(`${label}: must have exactly one of check or judge`);
       if (hasCheck && typeof (ev as CheckEvaluator).check !== "function") err(`${label}: check must be a function`);
       if (hasJudge && typeof (ev as { judge: unknown }).judge !== "string") err(`${label}: judge must be a rubric string`);
+      const exs = (ev as { examples?: unknown }).examples;
+      if (exs !== undefined) {
+        if (!hasJudge || !Array.isArray(exs)) err(`${label}: examples must be an array on a judge evaluator`);
+        else exs.forEach((x, j) => {
+          if (typeof x?.output !== "string") err(`${label}: examples[${j}].output must be a string`);
+          if (x?.expect !== "pass" && x?.expect !== "fail") err(`${label}: examples[${j}].expect must be "pass" or "fail"`);
+          if (x?.trace !== undefined && !Array.isArray(x.trace)) err(`${label}: examples[${j}].trace must be an array`);
+        });
+      }
       if (ev.weight !== undefined && !(typeof ev.weight === "number" && ev.weight > 0)) err(`${label}: weight must be > 0`);
       if (ev.minimumScore !== undefined && !inUnit(ev.minimumScore)) err(`${label}: minimumScore must be in [0,1]`);
     });
@@ -90,10 +100,9 @@ export async function loadExperiment(root: string, name: string): Promise<LoadRe
   const dsPath = resolve(dirname(hit.path), exp.dataset);
   const dsName = basename(dsPath);
   const dsFile = Bun.file(dsPath);
-  if (!(await dsFile.exists())) return { ok: false, errors: [`${file}: dataset not found: ${exp.dataset}`] };
   const rows: Row[] = [];
   const ids = new Map<string, number>();
-  (await dsFile.text()).split(/\r?\n/).forEach((line, i) => {
+  ((await dsFile.exists()) ? await dsFile.text() : "").split(/\r?\n/).forEach((line, i) => {
     if (!line.trim()) return;
     const at = `${dsName}:${i + 1}`;
     let json: unknown;
@@ -118,7 +127,6 @@ export async function loadExperiment(root: string, name: string): Promise<LoadRe
     rows.push(r.data);
   });
   if (errors.length) return { ok: false, errors };
-  if (rows.length === 0) return { ok: false, errors: [`${dsName}: dataset has no rows`] };
   return { ok: true, experiment: exp, rows, path: hit.path };
 }
 
@@ -217,7 +225,13 @@ export function summarize(experiment: Experiment, rows: RowResult[], partial = f
     }
   }
   const overall = wsum ? sum / wsum : null;
-  if (verdict === "error") return { evaluators, overall, verdict, reasons };
+  // Flaky rows are informational only: their mean scores already carry the variance.
+  const flaky = rows.some((r) => r.trials) ? rows.filter((r) => r.flaky).map((r) => r.id) : undefined;
+  const done = (): Summary => {
+    if (flaky?.length) reasons.push(`${flaky.length} flaky row${flaky.length === 1 ? "" : "s"}: ${flaky.join(", ")}`);
+    return { evaluators, overall, verdict, reasons, ...(flaky && { flaky }) };
+  };
+  if (verdict === "error") return done();
   for (const ev of experiment.evaluators) {
     const mean = evaluators[ev.name]!.mean!;
     if (ev.minimumScore !== undefined && mean < ev.minimumScore) {
@@ -229,5 +243,5 @@ export function summarize(experiment: Experiment, rows: RowResult[], partial = f
     verdict = "failed";
     reasons.push(`overall ${overall.toFixed(2)} is below passThreshold ${experiment.passThreshold}`);
   }
-  return { evaluators, overall, verdict, reasons };
+  return done();
 }

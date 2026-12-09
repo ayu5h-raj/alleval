@@ -1,5 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const repo = resolve(import.meta.dir, "..");
@@ -78,7 +80,61 @@ test("list --json prints the root and per-experiment counts or errors", async ()
   expect(out.root).toBe(project);
   expect(out.experiments).toContainEqual({ name: "support", rows: 6, evaluators: 2 });
   const broken = JSON.parse((await cli(["list", "--json"], undefined, join(repo, "tests/fixtures/broken"))).stdout);
-  expect(broken.experiments).toContainEqual({ name: "missing-dataset", errors: ["missing-dataset.eval.ts: dataset not found: nope.jsonl"] });
+  expect(broken.experiments).toContainEqual({ name: "missing-dataset", rows: 0, evaluators: 1 });
+  const run = await cli(["run", "missing-dataset"], undefined, join(repo, "tests/fixtures/broken"));
+  expect(run.exitCode).toBe(2);
+  expect(run.stderr).toContain("nope.jsonl: dataset has no rows");
+});
+
+test("import appends rows, generates ids, keeps source_output, drops scores; re-import skips duplicates; a bad line writes nothing", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "alleval-import-"));
+  try {
+    // The eval imports ../../agent.ts, so the copy needs that sibling layout.
+    cpSync(project, join(tmp, "p"), { recursive: true });
+    cpSync(join(repo, "tests/fixtures/agent.ts"), join(tmp, "agent.ts"));
+    const root = join(tmp, "p");
+    const ds = join(root, "evals/support.jsonl");
+    writeFileSync(ds, readFileSync(ds, "utf8").trimEnd()); // no trailing newline: import must add one
+    const before = readFileSync(ds, "utf8");
+    const lines = (t: string) => t.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+
+    const file = join(tmp, "new.jsonl");
+    writeFileSync(
+      file,
+      [
+        '{"id":"plain","input":"Where is order 9999?","expected_output":"shipped"}',
+        '{"input":"hi there"}',
+        '{"id":"run-1","input":"hello","output":"Hi!","scores":{"polite":{"score":1}}}',
+        "",
+      ].join("\n"),
+    );
+    const r = await cli(["import", "support", file], undefined, root);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toMatch(/^imported 3 rows into .*support\.jsonl \(0 duplicates skipped\)$/m);
+    const after = readFileSync(ds, "utf8");
+    expect(after.startsWith(`${before}\n`)).toBe(true);
+    const added = lines(after).slice(lines(before).length);
+    expect(added).toEqual([
+      { id: "plain", input: "Where is order 9999?", expected_output: "shipped" },
+      { id: `imp-${createHash("sha256").update(JSON.stringify("hi there")).digest("hex").slice(0, 10)}`, input: "hi there" },
+      { id: "run-1", input: "hello", metadata: { source_output: "Hi!" } },
+    ]);
+
+    const again = await cli(["import", "support", file], undefined, root);
+    expect(again.exitCode).toBe(0);
+    expect(again.stdout).toMatch(/^imported 0 rows into .*\(3 duplicates skipped\)$/m);
+    expect(readFileSync(ds, "utf8")).toBe(after);
+
+    const bad = join(tmp, "bad.jsonl");
+    writeFileSync(bad, '{"id":"ok-1","input":"fine"}\n{"id":"no-input"}\nnot json\n');
+    const b = await cli(["import", "support", bad], undefined, root);
+    expect(b.exitCode).toBe(2);
+    expect(b.stderr).toContain(`alleval: ${bad}:2: input: input is required`);
+    expect(b.stderr).toContain(`alleval: ${bad}:3: invalid JSON`);
+    expect(readFileSync(ds, "utf8")).toBe(after);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("--rows is repeatable and keeps ids with commas and a leading dash intact", async () => {
@@ -163,4 +219,58 @@ test("--report escapes | and < in table cells and reasons", async () => {
   const md = readFileSync(report, "utf8");
   expect(md).toContain("| a\\|b |");
   expect(md).toContain("a\\|b: x \\| y &lt;z>");
+});
+
+test("calibrate judged: 3/4 agreement and the disagreeing example are listed", async () => {
+  const r = await cli(["calibrate", "judged"]);
+  expect(r.exitCode).toBe(0);
+  expect(r.stdout).toContain("helpful: 3/4 (75%)");
+  expect(r.stdout).toContain("example 2: disagrees, expected fail, got pass: fake judge says pass");
+  const j = JSON.parse((await cli(["calibrate", "judged", "--json"])).stdout);
+  expect(j.evaluators[0]).toMatchObject({ evaluator: "helpful", agreed: 3, total: 4, agreement: 0.75, issues: [{ index: 2, expected: "fail", got: "pass" }] });
+});
+
+test("calibrate exits 2 when no judge has examples", async () => {
+  const r = await cli(["calibrate", "support"]);
+  expect(r.exitCode).toBe(2);
+  expect(r.stderr).toContain("no judge evaluator in support has examples");
+});
+
+test("run --trials marks the alternating row flaky", async () => {
+  const report = join(edge, ".alleval/flaky.md");
+  const r = await cli(["run", "flaky", "--trials", "2", "--report", report], undefined, edge);
+  expect(r.exitCode).toBe(0);
+  expect(r.stderr).toContain("[1/3] a,b FAIL flaky");
+  expect(r.stdout).toContain("  - 1 flaky row: a,b");
+  expect(r.stdout).toContain("failing rows:\n  a,b (flaky)\n    good: score 0.5");
+  expect(readFileSync(report, "utf8")).toContain("- `a,b` (flaky)");
+});
+
+test("import creates a missing dataset file", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "alleval-new-"));
+  try {
+    cpSync(join(repo, "tests/fixtures/broken"), join(tmp, "b"), { recursive: true });
+    const root = join(tmp, "b");
+    const file = join(tmp, "in.jsonl");
+    writeFileSync(file, '{"id":"a","input":"hi"}\n');
+    expect((await cli(["import", "missing-dataset", file], undefined, root)).exitCode).toBe(0);
+    expect(readFileSync(join(root, "evals/nope.jsonl"), "utf8")).toBe('{"id":"a","input":"hi"}\n');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("calibrate --json stays valid when the eval logs at import", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "alleval-cal-"));
+  try {
+    cpSync(project, join(tmp, "p"), { recursive: true });
+    cpSync(join(repo, "tests/fixtures/agent.ts"), join(tmp, "agent.ts"));
+    const f = join(tmp, "p/evals/judged.eval.ts");
+    writeFileSync(f, `console.log("noise at import");\n${readFileSync(f, "utf8")}`);
+    const r = await cli(["calibrate", "judged", "--json"], undefined, join(tmp, "p"));
+    expect(JSON.parse(r.stdout).experiment).toBe("judged");
+    expect(r.stderr).toContain("noise at import");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

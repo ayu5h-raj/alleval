@@ -23,6 +23,7 @@ function compact(run: Run, root: string) {
     return [{
       id: r.id,
       error: r.error,
+      flaky: r.flaky,
       scores: Object.fromEntries(bad.map(([n, s]) => [n, { score: s.score, reason: s.reason }])),
       output: clip(r.output),
     }];
@@ -37,6 +38,7 @@ function compact(run: Run, root: string) {
     partial: run.partial,
     error: run.error,
     reasons: s?.reasons,
+    flaky: s?.flaky,
     evaluators: s?.evaluators,
     ...progress(run),
     baseline_diff: base ? compare(base, run) : undefined,
@@ -85,18 +87,33 @@ export async function main(root: string): Promise<void> {
     );
 
     server.registerTool(
+      "calibrate",
+      {
+        description: "Run each judge evaluator over its labeled `examples` and return agreement and the disagreeing/skipped/errored examples with judge reasons. Revise the rubric, do not auto-tune.",
+        inputSchema: z.object({ experiment: z.string() }),
+      },
+      async ({ experiment }, ctx) => {
+        const names = (await discoverExperiments(root).catch(() => [])).map((e) => e.name);
+        if (!names.includes(experiment)) return err(`unknown experiment "${experiment}". Available: ${names.join(", ") || "(none)"}`);
+        const { child, stdout, stderr } = spawn(["calibrate", experiment, "--json"], ctx.mcpReq.signal);
+        const code = await child.exited;
+        return code === 0 ? text((await stdout).trim()) : err((await stderr).trim() || `alleval calibrate exited with code ${code}`);
+      },
+    );
+
+    server.registerTool(
       "run_experiment",
       {
         description:
-          "Run one experiment and return its scored summary. Waits up to ~45s; if still running it returns status \"running\" and a run_id to poll with get_run. Use row_ids to rerun only some rows.",
-        inputSchema: z.object({ experiment: z.string(), row_ids: z.array(z.string()).min(1).optional() }),
+          "Run one experiment and return its scored summary. Waits up to ~45s; if still running it returns status \"running\" and a run_id to poll with get_run. Use row_ids to rerun only some rows; trials (N runs per row, mean scores) to find flaky rows.",
+        inputSchema: z.object({ experiment: z.string(), row_ids: z.array(z.string()).min(1).optional(), trials: z.number().int().positive().optional() }),
       },
-      async ({ experiment, row_ids }, ctx) => {
+      async ({ experiment, row_ids, trials }, ctx) => {
         const names = (await discoverExperiments(root).catch(() => [])).map((e) => e.name);
         if (!names.includes(experiment)) return err(`unknown experiment "${experiment}". Available: ${names.join(", ") || "(none)"}`);
         const id = newRunId();
         // --rows=<id>: an id starting with "-" must not parse as a flag
-        const { child, stderr } = spawn(["run", experiment, "--run-id", id, ...(row_ids ?? []).map((r) => `--rows=${r}`)], ctx.mcpReq.signal);
+        const { child, stderr } = spawn(["run", experiment, "--run-id", id, ...(row_ids ?? []).map((r) => `--rows=${r}`), ...(trials ? ["--trials", String(trials)] : [])], ctx.mcpReq.signal);
         const token = ctx.mcpReq._meta?.progressToken;
         const deadline = Date.now() + waitMs;
         let exited = false;

@@ -19,6 +19,7 @@ describe("root and discovery", () => {
     expect((await discoverExperiments(broken)).map((e) => e.name)).toEqual([
       "bad-config",
       "bad-dataset",
+      "bad-example",
       "missing-dataset",
       "no-evaluators",
     ]);
@@ -38,10 +39,15 @@ describe("loadExperiment", () => {
   });
   const cases: [string, string[]][] = [
     ["bad-dataset", ["bad-dataset.jsonl:3: input is required", 'bad-dataset.jsonl:4: duplicate id "a"', "bad-dataset.jsonl:5: invalid JSON"]],
-    ["bad-config", ["passThreshold must be a number in [0,1]", "duplicate evaluator name", "must have exactly one of check or judge", "weight must be > 0"]],
+    ["bad-config", ["passThreshold must be a number in [0,1]", "duplicate evaluator name", "must have exactly one of check or judge", "weight must be > 0", "trials must be a positive integer"]],
+    ["bad-example", ["examples[0].output must be a string", 'examples[0].expect must be "pass" or "fail"']],
     ["no-evaluators", ["evaluators must be a non-empty array"]],
-    ["missing-dataset", ["dataset not found: nope.jsonl"]],
   ];
+  test("missing dataset file loads as zero rows", async () => {
+    const r = await loadExperiment(broken, "missing-dataset");
+    if (!r.ok) throw new Error(r.errors.join("\n"));
+    expect(r.rows).toHaveLength(0);
+  });
   test.each(cases)("broken: %s", async (name, expected) => {
     const r = await loadExperiment(broken, name);
     if (r.ok) throw new Error("expected failure");

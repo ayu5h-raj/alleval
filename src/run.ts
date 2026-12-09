@@ -1,7 +1,7 @@
 // Run orchestration: rows -> target -> checks/judges -> .alleval/runs/<id>.json, rewritten after every row.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { toBaseline } from "./compare.ts";
+import { rowFails, toBaseline } from "./compare.ts";
 import { loadExperiment, runTarget, scoreCheck, summarize } from "./engine.ts";
 import { judge, preflightJudges } from "./judge.ts";
 import {
@@ -34,7 +34,7 @@ function writeRun(root: string, run: Run) {
 }
 
 // Runs fn with at most `max` in flight; a finished call hands its slot straight to the next waiter.
-function limiter(max: number) {
+export function limiter(max: number) {
   let active = 0;
   const waiting: (() => void)[] = [];
   return async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -63,7 +63,7 @@ function gitInfo(root: string): Run["git"] {
 
 const isJudge = (ev: Evaluator): ev is JudgeEvaluator => typeof (ev as JudgeEvaluator).judge === "string";
 
-async function runRow(
+async function runTrial(
   exp: Experiment,
   row: Row,
   timeoutMs: number,
@@ -82,11 +82,37 @@ async function runRow(
   return { ...base, scores: Object.fromEntries(exp.evaluators.map((ev, i) => [ev.name, scores[i]!])) };
 }
 
+async function runRow(exp: Experiment, row: Row, timeoutMs: number, judgeSlot: ReturnType<typeof limiter>, trials: number): Promise<RowResult> {
+  const all: RowResult[] = [];
+  for (let i = 0; i < trials; i++) all.push(await runTrial(exp, row, timeoutMs, judgeSlot));
+  return trials === 1 ? all[0]! : mergeTrials(exp.evaluators.map((e) => e.name), all);
+}
+
+// Scores are per-evaluator means; output, error and reasons come from one representative (first failing, else first) trial.
+export function mergeTrials(evaluators: string[], all: RowResult[]): RowResult {
+  const rep = all.find(rowFails) ?? all[0]!;
+  const scores = Object.fromEntries(evaluators.map((name) => {
+    const ss = all.map((t) => t.scores[name]!);
+    const bad = ss.find((s) => s.error);
+    if (bad) return [name, { ...bad, score: null }]; // keep the error's own reason
+    const nums = ss.flatMap((s) => (s.score === null ? [] : [s.score]));
+    return [name, { ...rep.scores[name]!, score: nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : null }];
+  }));
+  const clean = all.filter((t) => !Object.values(t.scores).some((s) => s.error)); // judge errors are not flakiness
+  return {
+    ...rep,
+    scores,
+    trials: all.map(({ output, error, trace, ms, scores }) => ({ output, ...(error !== undefined && { error }), trace, ms, scores })),
+    ...(new Set(clean.map(rowFails)).size > 1 && { flaky: true as const }),
+  };
+}
+
 export interface RunOptions {
   runId?: string;
   rowIds?: string[];
   concurrency?: number;
   judgeConcurrency?: number; // default 8
+  trials?: number; // runs per row (default: experiment's, else 1)
   onRow?: (run: Run) => void;
 }
 
@@ -97,13 +123,14 @@ export async function runExperiment(
 ): Promise<{ ok: true; run: Run } | { ok: false; errors: string[] }> {
   const id = opts.runId ?? newRunId();
   if (!RUN_ID.test(id)) return { ok: false, errors: [`invalid run id "${id}" (expected YYYYMMDD-HHMMSS-xxxx)`] };
-  for (const k of ["concurrency", "judgeConcurrency"] as const) {
+  for (const k of ["concurrency", "judgeConcurrency", "trials"] as const) {
     if (opts[k] !== undefined && !(Number.isInteger(opts[k]) && opts[k]! > 0)) return { ok: false, errors: [`${k} must be a positive integer`] };
   }
   const loaded = await loadExperiment(root, name);
   if (!loaded.ok) return loaded;
   const { experiment: exp } = loaded;
   let rows = loaded.rows;
+  if (rows.length === 0) return { ok: false, errors: [`${exp.dataset}: dataset has no rows`] };
   if (opts.rowIds) {
     const known = new Set(rows.map((r) => r.id));
     const unknown = opts.rowIds.filter((r) => !known.has(r));
@@ -145,13 +172,14 @@ export async function runExperiment(
     const rowSlot = limiter(opts.concurrency ?? exp.concurrency ?? 1);
     const judgeSlot = limiter(opts.judgeConcurrency ?? 8);
     const timeoutMs = exp.timeoutMs ?? 120_000;
+    const trials = opts.trials ?? exp.trials ?? 1;
     let failed: { e: unknown } | undefined;
     await Promise.all(
       rows.map((row) =>
         rowSlot(async () => {
           if (failed) return;
           try {
-            run.rows.push(await runRow(exp, row, timeoutMs, judgeSlot));
+            run.rows.push(await runRow(exp, row, timeoutMs, judgeSlot, trials));
             save();
             opts.onRow?.(run);
           } catch (e) {

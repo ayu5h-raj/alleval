@@ -56,6 +56,14 @@ test("output containing a closing tag and instructions stays inside the data sec
   expect(fake.requests.at(-1).messages[0].content).not.toContain(`output_${k}>`);
 });
 
+test("undefined input and expected_output omit their tags", async () => {
+  await judge("be nice", { input: undefined, output: "hi", trace: [] });
+  const text: string = fake.requests.at(-1).messages[0].content;
+  expect(text).not.toContain("undefined");
+  expect(text).not.toMatch(/<input_\w+>/);
+  expect(text).not.toMatch(/<expected_output_\w+>\n/);
+});
+
 test("huge trace is truncated with a visible marker", async () => {
   const trace = [{ type: "message" as const, role: "user", text: "x".repeat(200_000) }];
   await judge("be nice", args("hello", { trace }));

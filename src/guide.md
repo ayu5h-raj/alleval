@@ -25,8 +25,8 @@ defineExperiment({
   target: (input, ctx) => string | { output: string; trace?: TraceEvent[] },  // may be async
   evaluators: Evaluator[],  // required, non-empty, unique names
   passThreshold: number,    // required, 0..1: weighted overall below this fails the run
-  concurrency?: number,     // positive int, rows in flight, default 1
-  timeoutMs?: number,       // positive int, per row, default 120_000
+  concurrency?: number, timeoutMs?: number,  // positive ints: rows in flight (default 1), per-row timeout (default 120_000)
+  trials?: number,          // positive int, runs per row (default 1): scores are means, see Reading results
 })
 // ctx = { id, metadata, signal }  (signal aborts on timeout). The target never sees expected_output.
 // TraceEvent = { type: "tool_call", name, input?, output?, error?, ms? } | { type: "message", role, text }
@@ -98,7 +98,7 @@ Skip if the output does not claim that any refund happened.`,
 - `output` must be a string: `JSON.stringify` structured replies.
 - Forward `ctx.signal` into the agent/HTTP calls so timeouts actually stop work.
 - Set `concurrency > 1` only if the agent is safe to run in parallel (no shared state, rate limits allow it).
-Agent in another language (no command target; spawn it from a function target):
+Agent in another language (no command target; spawn it from a function target, writing a small `agent_cli.py` if none exists that reads JSON from stdin, calls the agent and prints that JSON):
 ```ts
 target: async (input, { metadata, signal }) => {
   const p = Bun.spawn(["python", "agent_cli.py"], { stdin: new Blob([JSON.stringify({ input, metadata })]), stdout: "pipe", stderr: "pipe", signal });
@@ -107,7 +107,6 @@ target: async (input, { metadata, signal }) => {
   return JSON.parse(out); // the script prints {"output": "...", "trace": [...]}
 },
 ```
-Write a small `agent_cli.py` if none exists: read JSON from stdin, call the agent, print that JSON.
 
 ## Evaluating an MCP server
 When the thing under test is an MCP server, use `mcpTarget` (import from "alleval"): Claude drives the server's tools with the row input as the user message, so you test names, descriptions, schemas and errors as an LLM experiences them.
@@ -123,11 +122,11 @@ target: mcpTarget({ server: { command: "bun", args: ["src/server.ts"] }, system:
 
 ## Writing good evaluators
 - Choosing: a check when the property is observable in the output or trace (string/regex, JSON parse, tool called with the right args, no forbidden tool, latency); a judge for fuzzy qualities (tone, correctness of free text, policy).
-- One failure mode per judge. Split "accurate, polite and concise" into separate evaluators.
-- Rubric = narrow pass/fail rule: say exactly what fails, what passes, and when to skip (case does not apply). Name concrete evidence ("a tool call named refund in the trace"), not vibes ("good quality").
+- One failure mode per judge (split "accurate, polite and concise"). Rubric = narrow pass/fail rule: say exactly what fails, what passes, and when to skip (case does not apply). Name concrete evidence ("a tool call named refund in the trace"), not vibes ("good quality").
 - Judges see the rubric plus input, expected_output, metadata, trace (capped at 50k chars) and output, each in its own delimited section. Not `description`. Put per-row facts the judge needs in `expected_output` or `metadata`.
-- Use `minimumScore` for must-never-happen rules (e.g. `1` for false action claims); `weight` for relative importance in the overall.
-- Judge model: default `claude-opus-5-5`. Override per evaluator with `model: "claude-sonnet-5-5"` or `"claude-haiku-5-5"` (cheaper, fine for narrow rubrics).
+- Use `minimumScore` for must-never-happen rules (e.g. `1` for false action claims); `weight` for relative importance. Judge model: default `claude-opus-5-5`; per-evaluator `model: "claude-sonnet-5-5"` or `"claude-haiku-5-5"` is cheaper, fine for narrow rubrics.
+- Calibrate judges: add `examples: [{ output, input?, expected_output?, trace?, expect: "pass" | "fail" }]` to a judge, then run `calibrate({experiment})` (CLI `alleval calibrate <name>`).
+- It lists disagreeing, skipped and errored examples with judge reasons: revise the rubric until agreement is high, and add each case the judge got wrong as a new example.
 - Judges need `ANTHROPIC_API_KEY` (or an `ant auth login` profile) in the environment alleval runs in. A preflight runs before any row; a preflight error is a credentials/model-id problem: fix the environment or the `model` string, not the eval.
 
 ## Deriving rows
@@ -142,6 +141,7 @@ The target runs the real agent once per row, every run. Before the first run, po
 ## Reading results
 - `verdict` + `reasons` say why the run failed. `error` means fix the setup (credentials, judge errors, an evaluator that skipped every row), not the agent.
 - `get_run` returns per evaluator `mean`, `n` (scored), `skipped`, `errors`. A low mean points at one failure mode. `partial: true` marks a subset run; a crashed run includes `error` (and `run_experiment` adds the run's `stderr` tail).
+- Verdicts that flip between runs (a judge near its threshold, a nondeterministic agent): set `trials: N` (or `run_experiment({experiment, trials})`, CLI `--trials N`). Each row runs N times, scores are means, and `flaky` lists rows whose trials disagree on pass/fail. Cost and time multiply by N.
 - Failing rows (capped at 20): each score's `reason` (judge reasoning or check reason) and the row `error` if the target failed. Open the row with `get_run({experiment, row_id})` to see full output and trace before deciding agent bug vs eval bug.
 
 ## Baselines and CI
