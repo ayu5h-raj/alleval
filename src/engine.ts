@@ -153,7 +153,9 @@ export async function runTarget(
     if (!out || typeof out.output !== "string") return done({ output: null, error: "target returned non-string output" });
     return done(out);
   } catch (e) {
-    return done({ output: null, error: msg(e) });
+    // Any target may attach the trace collected so far to its thrown error.
+    const trace = (e as { trace?: unknown } | null)?.trace;
+    return done({ output: null, error: msg(e), trace: Array.isArray(trace) ? trace : [] });
   } finally {
     clearTimeout(timer);
   }

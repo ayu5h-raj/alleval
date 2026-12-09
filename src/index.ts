@@ -6,3 +6,4 @@ export function defineExperiment(e: Experiment): Experiment {
 
 export type * from "./types.ts";
 export { DEFAULT_JUDGE_MODEL } from "./types.ts";
+export { mcpTarget, type McpTargetOptions } from "./mcp-target.ts";

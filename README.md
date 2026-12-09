@@ -58,6 +58,28 @@ export default defineExperiment({
 
 Full schema, trace checks and worked examples: [src/guide.md](src/guide.md).
 
+## Evaluating an MCP server
+
+`mcpTarget` turns any MCP server into a target: per row it starts a fresh connection (a fresh process for stdio servers, so their state never leaks between rows; an HTTP server keeps its own state), lists the tools, lets Claude call them until it answers (all tool calls of a turn run together; tool errors reach the model as `is_error`), and returns the final text plus a trace of every tool call and assistant message. It is an ordinary function target, so checks, judges, baselines and CI work unchanged.
+
+```ts
+import { defineExperiment, mcpTarget } from "alleval";
+
+export default defineExperiment({
+  dataset: "orders.jsonl", // input: the user message (non-strings are JSON.stringify'd)
+  target: mcpTarget({
+    server: { command: "bun", args: ["./server.ts"] }, // or { url: "https://host/mcp", headers? }
+    model: "claude-sonnet-5-5", // default
+    system: "You are an order support agent.",
+    maxTurns: 10, // default; exceeding it fails the row
+  }),
+  passThreshold: 0.8,
+  evaluators: [{ name: "called-get-order", check: ({ trace }) => trace.some((e) => e.type === "tool_call" && e.name === "get_order") }],
+});
+```
+
+stdio servers are spawned in the directory alleval runs in (the project root), so relative `command`/`args` paths resolve against it unless you pass `cwd`; `env` is merged over `process.env`. Needs `ANTHROPIC_API_KEY` (or `ant auth login`), like judges.
+
 ## Use in CI
 
 ```yaml

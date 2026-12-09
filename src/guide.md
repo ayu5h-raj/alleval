@@ -12,12 +12,10 @@ alleval runs the user's AI agent over a dataset of inputs, scores each output wi
 6. Re-run (`row_ids: [...]` for a quick check, then the full set; a subset run is marked `partial`). Repeat until passed.
 
 ## Layout
-
 - `<root>/evals/<name>.eval.ts`: default-exports `defineExperiment({...})`. `<name>` (file stem) is the experiment name used by every tool.
-- Dataset: JSONL, path in `dataset` is relative to the eval file (e.g. `evals/<name>.jsonl`).
+- Dataset: JSONL, `dataset` path relative to the eval file.
 - Root = `--root` flag, else `ALLEVAL_ROOT`, else cwd. `list_experiments` shows the resolved root and any load errors.
-- Runs are written to `<root>/.alleval/runs/<id>.json`; `.alleval/` ignores itself. Do not edit run files.
-- `import { defineExperiment } from "alleval"` works at runtime without installing anything. Run `bun add -d alleval` only for editor types.
+- Runs go to `<root>/.alleval/runs/<id>.json` (`.alleval/` ignores itself; do not edit). `import ... from "alleval"` works at runtime without installing; `bun add -d alleval` only for editor types.
 
 ## Schema (validated on load; errors name the file and line)
 
@@ -39,13 +37,11 @@ defineExperiment({
 CheckArgs = { input, output: string, expected_output?, metadata?, trace: TraceEvent[] }
 CheckResult = boolean | number | { score: number; reason?: string } | null
 ```
-
 - `true`/`false` -> 1/0. Numbers must be in [0,1]; anything else scores 0 with a reason. `null` = not applicable: the row is skipped and excluded from that evaluator's mean.
 - A check that throws scores 0 (reason `check threw: ...`); it does not crash the run. Judge verdicts: pass = 1, fail = 0, skip = null (same as a check's null). A refusal is a skip.
 - Target throws, times out, or returns a non-string `output` -> row error; every evaluator scores 0 for that row, judges are not called.
 
-Row (one JSON object per line, blank lines ignored):
-`{ "id": string (unique, non-empty), "input": any JSON (required), "expected_output"?: any, "metadata"?: object, "description"?: string }`
+Row (one JSON object per line, blank lines ignored): `{ "id": string (unique, non-empty), "input": any JSON (required), "expected_output"?: any, "metadata"?: object, "description"?: string }`
 
 **Verdict** (evaluated in this order):
 - `error`: any row could not be scored by an evaluator (e.g. judge API failure), or any evaluator scored zero rows (all skipped; on a `partial` subset run this only adds a reason and does not change the verdict).
@@ -97,14 +93,12 @@ Skip if the output does not claim that any refund happened.`,
 ```
 
 ## The target adapter
-
 - Call the same function production uses (handler, `run()`, graph invoke). Do not reimplement or paraphrase the agent's logic in the eval.
-- Return `{ output, trace }`. Record every tool call (name, input, output or error) via the agent's callback/hook, framework events, or by wrapping its tool functions. Judges and trace checks are only as good as the trace.
+- Return `{ output, trace }`. Record every tool call (name, input, output or error) via the agent's callback/hook, framework events, or by wrapping its tool functions. Judges and trace checks are only as good as the trace. A thrown error may carry `trace` (an event array): the failed row keeps it.
 - `output` must be a string: `JSON.stringify` structured replies.
 - Forward `ctx.signal` into the agent/HTTP calls so timeouts actually stop work.
 - Set `concurrency > 1` only if the agent is safe to run in parallel (no shared state, rate limits allow it).
-
-Agent in another language (no built-in command target; spawn it from a function target):
+Agent in another language (no command target; spawn it from a function target):
 ```ts
 target: async (input, { metadata, signal }) => {
   const p = Bun.spawn(["python", "agent_cli.py"], { stdin: new Blob([JSON.stringify({ input, metadata })]), stdout: "pipe", stderr: "pipe", signal });
@@ -113,10 +107,21 @@ target: async (input, { metadata, signal }) => {
   return JSON.parse(out); // the script prints {"output": "...", "trace": [...]}
 },
 ```
-Write the small `agent_cli.py` wrapper if none exists: read JSON from stdin, call the agent, print that JSON.
+Write a small `agent_cli.py` if none exists: read JSON from stdin, call the agent, print that JSON.
+
+## Evaluating an MCP server
+When the thing under test is an MCP server, use `mcpTarget` (import from "alleval"): Claude drives the server's tools with the row input as the user message, so you test names, descriptions, schemas and errors as an LLM experiences them.
+```ts
+target: mcpTarget({ server: { command: "bun", args: ["src/server.ts"] }, system: "You are an order support agent." }),
+// server: { command, args?, env?, cwd? } (env is merged over process.env) | { url, headers? }; also model?, maxTurns?
+```
+- Defaults: `model` `claude-sonnet-5-5`, `maxTurns` 10 model calls per row (exceeding it, or a `max_tokens`/`refusal` stop, is a row error that keeps its trace). One fresh connection per row; fresh server state only for stdio (an HTTP server keeps its own state across rows). Relative stdio paths resolve against the directory alleval runs in.
+- Trace: every `tool_call` (original MCP `name`, `input`, `output` or `error`, `ms`) plus assistant `message`s. A tool result with `isError` and protocol failures (unknown tool, invalid args) both set `error` (no `output`) and are returned to the model.
+- Checks over the trace: tool selection (a `tool_call` named X exists; none with a wrong name); arguments (`JSON.stringify(e.input)` equals the expected args); error handling (a `tool_call` has `error`, and `output` reports it or a judge confirms recovery); answer matches tool result (`output` contains a value from the `tool_call` `output`; a judge for fuzzy text); call count (`trace.filter(e => e.type === "tool_call").length <= n`, no redundant calls). Put the wanted tool/args/error in `expected_output`.
+- Rows: one per tool, plus edge cases (unknown ids, invalid args, multi-step flows). Side-effecting tools run against test data or a sandbox: a fresh process does not reset external state.
+- Model choice: compare models by copying the eval file with a different `model` (e.g. `orders-haiku.eval.ts`) and running both.
 
 ## Writing good evaluators
-
 - Choosing: a check when the property is observable in the output or trace (string/regex, JSON parse, tool called with the right args, no forbidden tool, latency); a judge for fuzzy qualities (tone, correctness of free text, policy).
 - One failure mode per judge. Split "accurate, polite and concise" into separate evaluators.
 - Rubric = narrow pass/fail rule: say exactly what fails, what passes, and when to skip (case does not apply). Name concrete evidence ("a tool call named refund in the trace"), not vibes ("good quality").
@@ -126,24 +131,20 @@ Write the small `agent_cli.py` wrapper if none exists: read JSON from stdin, cal
 - Judges need `ANTHROPIC_API_KEY` (or an `ant auth login` profile) in the environment alleval runs in. A preflight runs before any row; a preflight error is a credentials/model-id problem: fix the environment or the `model` string, not the eval.
 
 ## Deriving rows
-
 - Sources: the agent's code paths (each tool, branch, refusal rule, error handler), existing tests and fixtures, logs and transcripts, bug reports and issues.
 - Cover happy paths, edge cases (empty, ambiguous, malformed, multi-step, out-of-scope, adversarial), and every known past failure (note the source in `metadata`). Use short, stable, descriptive ids.
 - `expected_output` is for evaluators only; never pass it, or hints from it, into the target.
 - Keep PII and secrets out of committed datasets: anonymize names, emails, phone numbers, account ids, tokens.
 
 ## Safety
-
 The target runs the real agent once per row, every run. Before the first run, point every side-effecting tool (email, payments, refunds, writes, deploys, external APIs) at fakes, test accounts, sandboxes or a dry-run flag, via the agent's config or env. Never run evals against production systems or real customer accounts. If you cannot make a side effect safe, stop and ask the user.
 
 ## Reading results
-
 - `verdict` + `reasons` say why the run failed. `error` means fix the setup (credentials, judge errors, an evaluator that skipped every row), not the agent.
 - `get_run` returns per evaluator `mean`, `n` (scored), `skipped`, `errors`. A low mean points at one failure mode. `partial: true` marks a subset run; a crashed run includes `error` (and `run_experiment` adds the run's `stderr` tail).
 - Failing rows (capped at 20): each score's `reason` (judge reasoning or check reason) and the row `error` if the target failed. Open the row with `get_run({experiment, row_id})` to see full output and trace before deciding agent bug vs eval bug.
 
 ## Baselines and CI
-
 - Once a full run is good, `set_baseline({experiment})` (CLI `bunx alleval baseline <name>`) saves `evals/<name>.baseline.json` (scores only; tell the user to commit it). Re-save it only when a lower score is intended.
 - Later `run_experiment` / `get_run` results include `baseline_diff`: evaluator deltas and `regressed` (passed in the baseline, failing now), `fixed`, `new`, `removed` row ids (rows are compared only on evaluators present in both; added or removed evaluators are listed, not counted as regressions; deltas are null on `partial` runs). Fix regressions first.
 - CLI (same engine; use in CI): `bunx alleval run <name> [--fail-on-regression] [--report report.md]`; `--rows` is repeatable (`--rows=a --rows=b`), no commas. Exit 0 = passed, 1 = failed (or regressed with `--fail-on-regression`), 2 = could not run. To browse results, tell the user to run `bunx alleval ui`.

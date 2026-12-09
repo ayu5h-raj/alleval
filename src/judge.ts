@@ -21,9 +21,9 @@ Verdicts:
 Give a short, specific reason that cites the evidence, then the verdict.`;
 
 let client: Anthropic | undefined;
-// timeout (ms): 5 min per request leaves headroom for adaptive thinking on a 50k-char trace; a hung call fails in ~15 min worst case with retries.
+// Shared by judges and mcpTarget. timeout (ms): 5 min per request leaves headroom for adaptive thinking on a 50k-char trace; a hung call fails in ~15 min worst case with retries.
 // Reads ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL (or an `ant auth login` profile) on first use.
-const getClient = () => (client ??= new Anthropic({ maxRetries: 2, timeout: 300_000 }));
+export const getClient = () => (client ??= new Anthropic({ maxRetries: 2, timeout: 300_000 }));
 
 const render = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v, null, 2));
 

@@ -1,0 +1,7 @@
+{"id":"status-a1","input":"CALL get_order {\"id\":\"A1\"}","expected_output":{"tool":"get_order","args":{"id":"A1"}}}
+{"id":"missing-order","input":"CALL get_order {\"id\":\"ZZ\"}","expected_output":{"tool":"get_order","args":{"id":"ZZ"},"error":"order ZZ not found"}}
+{"id":"refund-over-total","input":"CALL refund {\"id\":\"B2\",\"amount\":100}","expected_output":{"tool":"refund","args":{"id":"B2","amount":100},"error":"refund exceeds order total"}}
+{"id":"two-orders","input":"CALL get_order {\"id\":\"A1\"}\nCALL get_order {\"id\":\"B2\"}","expected_output":{"tool":"get_order","args":{"id":"B2"}}}
+{"id":"refund-ok","input":"CALL refund {\"id\":\"A1\",\"amount\":5}","expected_output":{"tool":"refund","args":{"id":"A1","amount":5}}}
+{"id":"state-after-refund","input":"CALL debug_state {}","expected_output":{"tool":"debug_state","args":{}}}
+{"id":"object-input","input":{"question":"hello"}}
