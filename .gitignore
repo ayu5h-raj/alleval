@@ -2,3 +2,4 @@ node_modules
 .alleval/
 *.log
 .DS_Store
+.playwright-cli/
